@@ -1,0 +1,18 @@
+SYNTHETIC DEMO DOCUMENT - NOT REAL PATIENT DATA
+
+CURRENT MEDICATION LIST
+Patient: Jordan Ellis    DOB: 1988-04-12    Updated: 2026-02-24
+
+1. Atorvastatin 20 mg tablet - 1 tablet by mouth nightly - for cholesterol
+2. Albuterol 90 mcg inhaler - 2 puffs every 4-6 hours as needed - for asthma
+3. Metformin 500 mg tablet - 1 tablet by mouth twice daily with meals - for pre-diabetes
+4. Vitamin D3 1000 IU capsule - 1 capsule daily - supplement
+
+STOPPED: Ibuprofen 400 mg - stopped 2026-01 due to stomach upset
+
+ALLERGIES
+- Penicillin: rash (moderate)
+- Latex: mild skin irritation
+
+Pharmacy: Demo Pharmacy, Testville
+End of list

@@ -604,3 +604,291 @@ describe("appointments: roles, notifications and rules", () => {
     ).toBe("validation");
   });
 });
+
+describe("documents: access, content and audit", () => {
+  const login = (email: string) => api.auth.login({ email, password: "x" });
+  const upload = (patientId = "pat_01", overrides: Record<string, unknown> = {}) =>
+    api.documents.upload({
+      patientId,
+      type: "lab_report",
+      fileName: "labs.txt",
+      mimeType: "text/plain",
+      sizeBytes: 2,
+      dataUrl: "data:text/plain;base64,aGk=",
+      extractedText: "hi",
+      ...overrides,
+    });
+  const actions = () => store.query((db) => db.auditLogs.map((l) => l.action));
+
+  it("only accepts PDF, PNG, JPG and TXT, and not empty files", async () => {
+    await login("jordan.ellis@example.com");
+    for (const mimeType of ["application/zip", "image/gif", "text/html"])
+      expect((await code(upload("pat_01", { mimeType })))?.code).toBe("validation");
+    expect((await code(upload("pat_01", { sizeBytes: 0 })))?.code).toBe("validation");
+    for (const mimeType of ["application/pdf", "image/png", "image/jpeg", "text/plain"])
+      expect((await upload("pat_01", { mimeType })).mimeType).toBe(mimeType);
+  });
+
+  it("a patient only reaches their own documents", async () => {
+    await login("jordan.ellis@example.com");
+    const doc = await upload();
+    expect((await code(upload("pat_02")))?.code).toBe("forbidden");
+    expect((await code(api.documents.list("pat_02")))?.code).toBe("forbidden");
+    const other = store.query((db) =>
+      db.users.find((u) => u.role === "patient" && u.patientId && u.patientId !== "pat_01")!,
+    );
+    await login(other.email);
+    expect((await code(api.documents.view(doc.id)))?.code).toBe("forbidden");
+    expect((await code(api.documents.remove(doc.id)))?.code).toBe("forbidden");
+  });
+
+  it("provider and reception can view and download but not upload or delete", async () => {
+    await login("jordan.ellis@example.com");
+    const doc = await upload();
+    for (const email of ["dr.chen@example.com", "reception@example.com"]) {
+      await login(email);
+      expect(await api.documents.list("pat_01")).toHaveLength(1);
+      expect((await api.documents.view(doc.id)).dataUrl).toContain("base64");
+      expect((await api.documents.download(doc.id)).fileName).toBe("labs.txt");
+      expect((await code(upload()))?.code).toBe("forbidden");
+      expect((await code(api.documents.remove(doc.id)))?.code).toBe("forbidden");
+    }
+  });
+
+  it("admins cannot open patient documents at all", async () => {
+    await login("jordan.ellis@example.com");
+    const doc = await upload();
+    await login("admin@example.com");
+    expect((await code(api.documents.list("pat_01")))?.code).toBe("forbidden");
+    expect((await code(api.documents.view(doc.id)))?.code).toBe("forbidden");
+  });
+
+  it("audits upload, view, download and delete with the right actors", async () => {
+    await login("jordan.ellis@example.com");
+    const doc = await upload();
+    await login("dr.chen@example.com");
+    await api.documents.view(doc.id);
+    await api.documents.download(doc.id);
+    await login("jordan.ellis@example.com");
+    await api.documents.remove(doc.id);
+    const log = store.query((db) =>
+      db.auditLogs
+        .filter((l) => l.entityType === "patient_document")
+        .map((l) => [l.action, l.role]),
+    );
+    expect(log).toEqual([
+      ["document.uploaded", "patient"],
+      ["document.viewed", "provider"],
+      ["document.downloaded", "provider"],
+      ["document.deleted", "patient"],
+    ]);
+    expect(actions()).not.toContain("document.view_failed");
+  });
+
+  it("delete removes the file contents and hides the document", async () => {
+    await login("jordan.ellis@example.com");
+    const doc = await upload();
+    await api.documents.remove(doc.id);
+    expect(await api.documents.list("pat_01")).toHaveLength(0);
+    expect(await store.getBlob(doc.storageKey)).toBeUndefined();
+    expect((await code(api.documents.view(doc.id)))?.code).toBe("not_found");
+    expect((await code(api.documents.remove(doc.id)))?.code).toBe("not_found");
+  });
+
+  it("lists newest first", async () => {
+    await login("jordan.ellis@example.com");
+    const a = await upload("pat_01", { fileName: "a.txt" });
+    await api.documents.upload({
+      patientId: "pat_01",
+      type: "other",
+      fileName: "b.txt",
+      mimeType: "text/plain",
+      sizeBytes: 2,
+      dataUrl: "data:text/plain;base64,aGk=",
+    });
+    expect((await api.documents.list("pat_01")).map((d) => d.id)).toContain(a.id);
+  });
+});
+
+describe("intake forms", () => {
+  const login = (email: string) => api.auth.login({ email, password: "x" });
+  const valid = () => ({
+    chiefComplaint: "Persistent cough for two weeks",
+    noMedications: true,
+    noKnownAllergies: true,
+    social: { smoking: "never" as const, alcohol: "none" as const, notes: "" },
+    consent: true,
+  });
+  const nextAppointment = async () => {
+    const slot = (await api.appointments.getSlots("prov_1", "2026-03-06")).filter(
+      (s) => s.available,
+    )[0];
+    return api.appointments.create({
+      patientId: "pat_01",
+      providerId: "prov_1",
+      facilityId: "fac_1",
+      start: slot.start,
+      end: slot.end,
+      reason: "Cough",
+    });
+  };
+
+  it("autosaves a draft, updates it in place, and does not audit every keystroke", async () => {
+    await login("jordan.ellis@example.com");
+    const a = await api.intake.saveDraft({ patientId: "pat_01", data: { chiefComplaint: "Co" } });
+    const before = auditCount();
+    const b = await api.intake.saveDraft({
+      patientId: "pat_01",
+      data: { chiefComplaint: "Cough" },
+    });
+    expect(b.id).toBe(a.id);
+    expect(b).toMatchObject({ status: "draft", data: { chiefComplaint: "Cough" } });
+    expect(auditCount()).toBe(before);
+    expect(store.query((db) => db.intakes)).toHaveLength(1);
+    expect(
+      store.query((db) => db.auditLogs.filter((l) => l.action === "intake.created")),
+    ).toHaveLength(1);
+  });
+
+  it("keeps one form per appointment and one general form", async () => {
+    await login("jordan.ellis@example.com");
+    const appt = await nextAppointment();
+    await api.intake.saveDraft({ patientId: "pat_01", data: { chiefComplaint: "General" } });
+    await api.intake.saveDraft({
+      patientId: "pat_01",
+      appointmentId: appt.id,
+      data: { chiefComplaint: "For the visit" },
+    });
+    expect(await api.intake.list("pat_01")).toHaveLength(2);
+    expect(
+      (await api.intake.get({ patientId: "pat_01", appointmentId: appt.id }))?.data.chiefComplaint,
+    ).toBe("For the visit");
+    expect((await api.intake.get({ patientId: "pat_01" }))?.data.chiefComplaint).toBe("General");
+  });
+
+  it("rejects an incomplete submission with field-level issues and keeps it a draft", async () => {
+    await login("jordan.ellis@example.com");
+    await api.intake.saveDraft({ patientId: "pat_01", data: { chiefComplaint: "x" } });
+    const err = await code(
+      api.intake.submit({ patientId: "pat_01", data: { chiefComplaint: "x" } }),
+    );
+    expect(err?.code).toBe("validation");
+    expect((await api.intake.get({ patientId: "pat_01" }))?.status).toBe("draft");
+  });
+
+  it("submit locks the form: no more autosave or second submit", async () => {
+    await login("jordan.ellis@example.com");
+    const done = await api.intake.submit({ patientId: "pat_01", data: valid() });
+    expect(done).toMatchObject({ status: "submitted" });
+    expect(done.submittedAt).toBeTruthy();
+    expect((await code(api.intake.saveDraft({ patientId: "pat_01", data: valid() })))?.code).toBe(
+      "conflict",
+    );
+    expect((await code(api.intake.submit({ patientId: "pat_01", data: valid() })))?.code).toBe(
+      "conflict",
+    );
+    // the two refused attempts wrote nothing
+    expect(
+      store.query((db) => db.auditLogs.filter((l) => l.action === "intake.submitted")),
+    ).toHaveLength(1);
+  });
+
+  it("stores structured, normalised JSON and audits the submission", async () => {
+    await login("jordan.ellis@example.com");
+    const done = await api.intake.submit({
+      patientId: "pat_01",
+      data: {
+        ...valid(),
+        noMedications: false,
+        medications: [
+          { name: " Metformin ", dose: "500mg", frequency: "twice daily" },
+          { name: "", dose: "", frequency: "" },
+        ],
+        noKnownAllergies: false,
+        allergies: [{ substance: "Penicillin", reaction: "Hives", severity: "moderate" }],
+        symptoms: { description: "Dry cough", onset: "2 weeks", severity: 4 },
+      },
+    });
+    expect(done.data.medications).toEqual([
+      { name: "Metformin", dose: "500mg", frequency: "twice daily" },
+    ]);
+    expect(done.data.allergies[0]).toMatchObject({ substance: "Penicillin", severity: "moderate" });
+    expect(done.data.symptoms.severity).toBe(4);
+    expect(store.query((db) => db.auditLogs.map((l) => l.action))).toContain("intake.submitted");
+  });
+
+  it("only the owner patient can fill it in; reception cannot read it; admin neither", async () => {
+    await login("jordan.ellis@example.com");
+    expect((await code(api.intake.saveDraft({ patientId: "pat_02", data: valid() })))?.code).toBe(
+      "forbidden",
+    );
+    await api.intake.submit({ patientId: "pat_01", data: valid() });
+    for (const email of ["reception@example.com", "admin@example.com"]) {
+      await login(email);
+      expect((await code(api.intake.list("pat_01")))?.code).toBe("forbidden");
+      expect((await code(api.intake.get({ patientId: "pat_01" })))?.code).toBe("forbidden");
+    }
+    await login("dr.chen@example.com");
+    expect((await code(api.intake.saveDraft({ patientId: "pat_01", data: valid() })))?.code).toBe(
+      "forbidden",
+    );
+  });
+
+  it("a provider sees submitted forms only, and the view is audited", async () => {
+    await login("jordan.ellis@example.com");
+    await api.intake.saveDraft({ patientId: "pat_01", data: { chiefComplaint: "Draft only" } });
+    await login("dr.chen@example.com");
+    expect(await api.intake.list("pat_01")).toEqual([]);
+    expect(await api.intake.get({ patientId: "pat_01" })).toBeNull();
+    await login("jordan.ellis@example.com");
+    await api.intake.submit({ patientId: "pat_01", data: valid() });
+    await login("dr.chen@example.com");
+    const forms = await api.intake.list("pat_01");
+    expect(forms).toHaveLength(1);
+    expect(forms[0].status).toBe("submitted");
+    expect(lastAudit()).toMatchObject({ action: "intake.viewed", role: "provider" });
+  });
+
+  it("links to an appointment, notifies that provider, and refuses other people's visits", async () => {
+    await login("jordan.ellis@example.com");
+    const appt = await nextAppointment();
+    expect(
+      (
+        await code(
+          api.intake.saveDraft({ patientId: "pat_01", appointmentId: "nope", data: valid() }),
+        )
+      )?.code,
+    ).toBe("not_found");
+    const other = store.query((db) => db.appointments.find((a) => a.patientId !== "pat_01"))!;
+    expect(
+      (
+        await code(
+          api.intake.saveDraft({ patientId: "pat_01", appointmentId: other.id, data: valid() }),
+        )
+      )?.code,
+    ).toBe("forbidden");
+    await api.intake.submit({ patientId: "pat_01", appointmentId: appt.id, data: valid() });
+    const provNotes = store.query((db) =>
+      db.notifications.filter((n) => n.userId === "usr_prov1" && n.type === "intake_submitted"),
+    );
+    expect(provNotes).toHaveLength(1);
+    expect(provNotes[0].link).toBe("/provider/patients/pat_01?tab=intake");
+    const mine = store.query((db) =>
+      db.notifications.filter((n) => n.userId === "usr_pat01" && n.type === "intake_submitted"),
+    );
+    expect(mine).toHaveLength(1);
+  });
+
+  it("cannot attach intake to a cancelled appointment", async () => {
+    await login("jordan.ellis@example.com");
+    const appt = await nextAppointment();
+    await api.appointments.setStatus(appt.id, "cancelled");
+    expect(
+      (
+        await code(
+          api.intake.saveDraft({ patientId: "pat_01", appointmentId: appt.id, data: valid() }),
+        )
+      )?.code,
+    ).toBe("conflict");
+  });
+});

@@ -1,0 +1,67 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [5 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Length 1168 >>
+stream
+BT /F1 10 Tf 13 TL 50 790 Td
+(SYNTHETIC DEMO DOCUMENT - NOT REAL PATIENT DATA) Tj
+T* () Tj
+T* (Testville Family Practice) Tj
+T* (Referral Letter) Tj
+T* () Tj
+T* (Date: 2026-02-24) Tj
+T* (To: Cardiology Clinic, Sampleton Heart Centre) Tj
+T* (From: Dr. Sam Porter, Testville Family Practice) Tj
+T* () Tj
+T* (Re: Jordan Ellis, DOB 1988-04-12, MRN MF-0001) Tj
+T* () Tj
+T* (Dear Colleague,) Tj
+T* () Tj
+T* (Thank you for seeing Ms. Ellis, a 37-year-old woman with a 3 week history) Tj
+T* (of intermittent chest tightness on exertion, relieved by rest. No syncope.) Tj
+T* () Tj
+T* (Past history: pre-diabetes, raised LDL cholesterol, mild seasonal asthma.) Tj
+T* (Family history: father had a myocardial infarction at age 55.) Tj
+T* (Medications: atorvastatin 20 mg nightly, albuterol inhaler as needed.) Tj
+T* (Allergies: penicillin \(rash\).) Tj
+T* () Tj
+T* (Resting ECG in clinic showed normal sinus rhythm. Blood pressure 128/82.) Tj
+T* () Tj
+T* (Reason for referral: please assess for exertional angina and advise on) Tj
+T* (stress testing.) Tj
+T* () Tj
+T* (Urgency: routine \(within 4 weeks\).) Tj
+T* () Tj
+T* (Kind regards,) Tj
+T* (Dr. Sam Porter \(synthetic\)) Tj
+ET
+endstream
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>
+endobj
+6 0 obj
+<< /Title (Referral letter) /Producer (MediFlow synthetic sample generator) >>
+endobj
+xref
+0 7
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000183 00000 n 
+0000001403 00000 n 
+0000001529 00000 n 
+trailer
+<< /Size 7 /Root 1 0 R /Info 6 0 R >>
+startxref
+1623
+%%EOF

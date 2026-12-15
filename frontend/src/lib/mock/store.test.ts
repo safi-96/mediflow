@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createMemoryStorage, createMockStore } from "./store";
 import { buildSeed } from "./seed";
-import { DB_VERSION } from "./db";
+import { DB_VERSION, type Db } from "./db";
 
 const NOW = new Date("2026-03-04T12:00:00"); // a Wednesday
 const mk = (storage = createMemoryStorage()) => ({
@@ -71,12 +71,23 @@ describe("mock store", () => {
     expect(store.query((db) => db.patients.length)).toBe(12);
   });
 
-  it("stores blobs separately from the db", () => {
+  it("stores blobs separately from the db", async () => {
     const { store } = mk();
-    store.setBlob("k", "data:text/plain;base64,aGk=");
-    expect(store.getBlob("k")).toBe("data:text/plain;base64,aGk=");
-    store.deleteBlob("k");
-    expect(store.getBlob("k")).toBeUndefined();
+    await store.setBlob("k", "data:text/plain;base64,aGk=");
+    expect(await store.getBlob("k")).toBe("data:text/plain;base64,aGk=");
+    await store.deleteBlob("k");
+    expect(await store.getBlob("k")).toBeUndefined();
+  });
+
+  it("adds collections that older saved data does not have yet", () => {
+    const storage = createMemoryStorage();
+    const first = createMockStore({ storage, seed: () => buildSeed(NOW) });
+    const legacy: Partial<Db> = first.query((db) => db);
+    delete legacy.intakes;
+    storage.setItem("mediflow.mock.db", JSON.stringify(legacy));
+    const reopened = createMockStore({ storage, seed: () => buildSeed(NOW) });
+    expect(reopened.query((db) => db.intakes)).toEqual([]);
+    expect(reopened.query((db) => db.patients.length)).toBe(12);
   });
 });
 

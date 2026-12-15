@@ -5,6 +5,7 @@ import {
   ClinicalNoteCreateSchema,
   DiagnosisCreateSchema,
   DocumentUploadSchema,
+  IntakeSaveSchema,
   EncounterCreateSchema,
   FacilityCreateSchema,
   InsurancePolicyCreateSchema,
@@ -24,6 +25,7 @@ import type {
   AppointmentStatus,
   EligibilityCheck,
   EligibilityResponse,
+  IntakeForm,
   Notification,
   NotificationType,
   Patient,
@@ -40,6 +42,7 @@ import type { Db } from "@/lib/mock/db";
 import { newId } from "@/lib/mock/ids";
 import { mockStore, type MockStore } from "@/lib/mock/store";
 import { generateSlots, validateWeeklyAvailability } from "@/lib/appointments/slots";
+import { normalizeIntake, validateForSubmit } from "@/lib/intake/intake";
 import { can, type Permission } from "@/lib/rbac";
 import { ApiError } from "./errors";
 import type { ApiClient, ClinicalListApi, Page } from "./types";
@@ -283,6 +286,159 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
     )
       return;
     throw new ApiError("forbidden", `You cannot ${verb} this appointment`);
+  }
+
+  // ---- documents & intake helpers
+  /** Patients: their own files only. Providers and reception: read-only. Admins: no access. */
+  function assertDocumentAccess(db: Db, patientId: string, mode: "read" | "write"): Actor {
+    const actor = requireActor(db);
+    if (actor.role === "patient") {
+      requirePermission(db, mode === "read" ? "document.view_own" : "document.upload_own");
+      if (patientId !== ownPatientId(db))
+        throw new ApiError("forbidden", "You can only use your own documents");
+      return actor;
+    }
+    if (mode === "write")
+      throw new ApiError("forbidden", "Only patients can upload or delete their documents");
+    requirePermission(db, "document.view_patient", "You do not have access to patient documents");
+    return actor;
+  }
+
+  /** Sensitive read: open or save the file. Writes the audit event, then returns the contents. */
+  async function readDocumentFile(id: string, verb: "viewed" | "downloaded") {
+    const doc = await run(() =>
+      store.transact((db) => {
+        const d = must(db.documents, id, "Document");
+        if (d.deletedAt) throw new ApiError("not_found", "Document not found");
+        assertDocumentAccess(db, d.patientId, "read");
+        audit(db, {
+          action: `document.${verb}`,
+          entityType: "patient_document",
+          entityId: id,
+          summary: `Document ${verb} (${d.fileName})`,
+        });
+        return d;
+      }),
+    );
+    const dataUrl = await store.getBlob(doc.storageKey);
+    if (!dataUrl)
+      throw new ApiError("not_found", "File content is no longer available in this browser");
+    return { fileName: doc.fileName, mimeType: doc.mimeType, dataUrl };
+  }
+
+  function assertIntakeAccess(db: Db, patientId: string): Actor {
+    const actor = requireActor(db);
+    if (actor.role === "patient") {
+      requirePermission(db, "intake.complete_own");
+      if (patientId !== ownPatientId(db))
+        throw new ApiError("forbidden", "You can only use your own intake form");
+      return actor;
+    }
+    requirePermission(db, "intake.view", "You do not have access to intake forms");
+    must(db.patients, patientId, "Patient");
+    return actor;
+  }
+  const findIntake = (db: Db, patientId: string, appointmentId?: string) =>
+    db.intakes.find(
+      (f) =>
+        f.patientId === patientId &&
+        (f.appointmentId ?? undefined) === (appointmentId ?? undefined),
+    ) ?? null;
+  const auditIntakeViewed = (db: Db, patientId: string, count: number) =>
+    audit(db, {
+      action: "intake.viewed",
+      entityType: "patient",
+      entityId: patientId,
+      summary: `Intake forms viewed (${count})`,
+    });
+
+  /** Autosave (`final: false`) or submit-and-lock (`final: true`). */
+  function saveIntake(
+    db: Db,
+    input: z.output<typeof IntakeSaveSchema>,
+    final: boolean,
+  ): IntakeForm {
+    const actor = assertIntakeAccess(db, input.patientId);
+    if (actor.role !== "patient") throw new ApiError("forbidden", "Only patients fill in intake");
+    if (input.appointmentId) {
+      const appt = must(db.appointments, input.appointmentId, "Appointment");
+      if (appt.patientId !== input.patientId)
+        throw new ApiError("forbidden", "That appointment belongs to another patient");
+      if (!SLOT_BLOCKING_STATUSES.includes(appt.status))
+        throw new ApiError("conflict", "That appointment is no longer active");
+    }
+    const existing = findIntake(db, input.patientId, input.appointmentId);
+    if (existing?.status === "submitted")
+      throw new ApiError("conflict", "This intake form was already submitted and is locked");
+
+    const data = final ? normalizeIntake(input.data) : input.data;
+    if (final) {
+      const issues = validateForSubmit(data);
+      if (issues.length)
+        throw new ApiError(
+          "validation",
+          issues.map((i) => i.message).join("; "),
+          issues.map((i) => ({ path: i.path.split("."), message: i.message })),
+        );
+    }
+
+    const ts = stamp();
+    const form: IntakeForm = existing ?? {
+      id: newId("int"),
+      patientId: input.patientId,
+      ...(input.appointmentId ? { appointmentId: input.appointmentId } : {}),
+      status: "draft",
+      data,
+      createdAt: ts,
+      updatedAt: ts,
+    };
+    if (!existing) {
+      db.intakes.push(form);
+      audit(db, {
+        action: "intake.created",
+        entityType: "intake_form",
+        entityId: form.id,
+        summary: "Intake form started",
+      });
+    }
+    const target = existing ? must(db.intakes, existing.id, "Intake form") : form;
+    target.data = data;
+    target.updatedAt = ts;
+    if (final) {
+      target.status = "submitted";
+      target.submittedAt = ts;
+      target.submittedBy = actor.id!;
+      audit(db, {
+        action: "intake.submitted",
+        entityType: "intake_form",
+        entityId: target.id,
+        summary: "Intake form submitted and locked",
+      });
+      const patient = must(db.patients, input.patientId, "Patient");
+      const appt = input.appointmentId
+        ? db.appointments.find((a) => a.id === input.appointmentId)
+        : undefined;
+      notify(
+        db,
+        patient.userId,
+        "intake_submitted",
+        "Intake form submitted",
+        "Thanks! Your care team can now see your answers.",
+        "/portal/intake",
+      );
+      const providerUserId = appt
+        ? db.providers.find((p) => p.id === appt.providerId)?.userId
+        : undefined;
+      notify(
+        db,
+        providerUserId,
+        "intake_submitted",
+        "Intake form received",
+        `${fullName(patient)} submitted an intake form${appt ? ` for ${format(new Date(appt.start), "EEE MMM d 'at' h:mm a")}` : ""}`,
+        `/provider/patients/${patient.id}?tab=intake`,
+      );
+    }
+    return target;
   }
 
   // ---- generic factory for diagnoses / medications / allergies
@@ -835,9 +991,12 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
     documents: {
       list: (patientId) =>
         run(() =>
-          store.query((db) =>
-            db.documents.filter((d) => d.patientId === patientId && !d.deletedAt),
-          ),
+          store.transact((db) => {
+            assertDocumentAccess(db, patientId, "read");
+            return db.documents
+              .filter((d) => d.patientId === patientId && !d.deletedAt)
+              .sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt));
+          }),
         ),
 
       get: (id) =>
@@ -845,13 +1004,13 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
           store.transact((db) => {
             const d = must(db.documents, id, "Document");
             if (d.deletedAt) throw new ApiError("not_found", "Document not found");
-            if (actorFromSession(db))
-              audit(db, {
-                action: "document.viewed",
-                entityType: "patient_document",
-                entityId: id,
-                summary: `Document viewed (${d.type})`,
-              });
+            assertDocumentAccess(db, d.patientId, "read");
+            audit(db, {
+              action: "document.viewed",
+              entityType: "patient_document",
+              entityId: id,
+              summary: `Document viewed (${d.type})`,
+            });
             return d;
           }),
         ),
@@ -860,7 +1019,7 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
         const data = parse(DocumentUploadSchema, input);
         const doc = await run(() =>
           store.transact((db) => {
-            const actor = requireActor(db);
+            const actor = assertDocumentAccess(db, data.patientId, "write");
             must(db.patients, data.patientId, "Patient");
             const { dataUrl, ...meta } = data;
             void dataUrl;
@@ -883,42 +1042,73 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
             return d;
           }),
         );
-        store.setBlob(doc.storageKey, data.dataUrl);
+        await store.setBlob(doc.storageKey, data.dataUrl);
         return doc;
       },
 
-      async download(id) {
+      view: (id) => readDocumentFile(id, "viewed"),
+      download: (id) => readDocumentFile(id, "downloaded"),
+
+      async remove(id) {
         const doc = await run(() =>
           store.transact((db) => {
             const d = must(db.documents, id, "Document");
             if (d.deletedAt) throw new ApiError("not_found", "Document not found");
-            audit(db, {
-              action: "document.downloaded",
-              entityType: "patient_document",
-              entityId: id,
-              summary: `Document downloaded (${d.fileName})`,
-            });
-            return d;
-          }),
-        );
-        const dataUrl = store.getBlob(doc.storageKey);
-        if (!dataUrl)
-          throw new ApiError("not_found", "File content is no longer available in this browser");
-        return { fileName: doc.fileName, mimeType: doc.mimeType, dataUrl };
-      },
-
-      remove: (id) =>
-        run(() =>
-          store.transact((db) => {
-            requireActor(db);
-            const d = must(db.documents, id, "Document");
-            d.deletedAt = stamp(); // soft delete
+            assertDocumentAccess(db, d.patientId, "write");
+            d.deletedAt = stamp(); // soft delete: the record and its audit trail stay
             audit(db, {
               action: "document.deleted",
               entityType: "patient_document",
               entityId: id,
               summary: `Document deleted (${d.fileName})`,
             });
+            return d;
+          }),
+        );
+        await store.deleteBlob(doc.storageKey); // the file contents are really gone
+      },
+    },
+
+    // -------------------------------------------------------------- intake
+    intake: {
+      get: (query) =>
+        run(() =>
+          store.transact((db) => {
+            const actor = assertIntakeAccess(db, query.patientId);
+            const form = findIntake(db, query.patientId, query.appointmentId);
+            // Providers only ever see forms the patient has finished and locked.
+            if (!form || (actor.role !== "patient" && form.status !== "submitted")) return null;
+            if (actor.role !== "patient") auditIntakeViewed(db, query.patientId, 1);
+            return form;
+          }),
+        ),
+
+      list: (patientId) =>
+        run(() =>
+          store.transact((db) => {
+            const actor = assertIntakeAccess(db, patientId);
+            const mine = actor.role === "patient";
+            const forms = db.intakes
+              .filter((f) => f.patientId === patientId && (mine || f.status === "submitted"))
+              .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+            if (!mine) auditIntakeViewed(db, patientId, forms.length);
+            return forms;
+          }),
+        ),
+
+      saveDraft: (input) =>
+        run(() =>
+          store.transact((db) => {
+            const data = parse(IntakeSaveSchema, input);
+            return saveIntake(db, data, false);
+          }),
+        ),
+
+      submit: (input) =>
+        run(() =>
+          store.transact((db) => {
+            const data = parse(IntakeSaveSchema, input);
+            return saveIntake(db, data, true);
           }),
         ),
     },

@@ -1,5 +1,5 @@
-import { NavPlaceholder } from "@/components/layout/NavPlaceholder";
+import { DocumentsScreen } from "@/components/documents/DocumentsScreen";
 
 export default function Page() {
-  return <NavPlaceholder href="/portal/documents" />;
+  return <DocumentsScreen />;
 }

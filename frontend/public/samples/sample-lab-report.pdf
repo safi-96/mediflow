@@ -1,0 +1,63 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [5 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+4 0 obj
+<< /Length 1412 >>
+stream
+BT /F1 10 Tf 13 TL 50 790 Td
+(SYNTHETIC DEMO DOCUMENT - NOT REAL PATIENT DATA) Tj
+T* () Tj
+T* (Riverside Demo Laboratory) Tj
+T* (Laboratory Report - Comprehensive Metabolic and Lipid Panel) Tj
+T* () Tj
+T* (Patient: Jordan Ellis        DOB: 1988-04-12        Sex: F) Tj
+T* (MRN: MF-0001                 Collected: 2026-02-18 08:15) Tj
+T* (Ordering provider: Dr. Amelia Chen) Tj
+T* () Tj
+T* (TEST                     RESULT     REFERENCE RANGE     FLAG) Tj
+T* (Glucose \(fasting\)        118 mg/dL  70 - 99 mg/dL       HIGH) Tj
+T* (Hemoglobin A1c           6.4 %      4.0 - 5.6 %         HIGH) Tj
+T* (Creatinine               0.9 mg/dL  0.6 - 1.1 mg/dL     normal) Tj
+T* (eGFR                     96         > 60                normal) Tj
+T* (Sodium                   139 mmol/L 135 - 145 mmol/L    normal) Tj
+T* (Potassium                4.2 mmol/L 3.5 - 5.1 mmol/L    normal) Tj
+T* (Total cholesterol        218 mg/dL  < 200 mg/dL         HIGH) Tj
+T* (LDL cholesterol          141 mg/dL  < 100 mg/dL         HIGH) Tj
+T* (HDL cholesterol          52 mg/dL   > 50 mg/dL          normal) Tj
+T* (Triglycerides            128 mg/dL  < 150 mg/dL         normal) Tj
+T* () Tj
+T* (Comment: Fasting glucose and HbA1c are in the pre-diabetes range.) Tj
+T* (Lipids above target. Suggest lifestyle review and repeat panel in 3 months.) Tj
+T* () Tj
+T* (Reviewed by: Demo Lab Director \(synthetic\)) Tj
+T* (End of report) Tj
+ET
+endstream
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>
+endobj
+6 0 obj
+<< /Title (Lab report) /Producer (MediFlow synthetic sample generator) >>
+endobj
+xref
+0 7
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000183 00000 n 
+0000001647 00000 n 
+0000001773 00000 n 
+trailer
+<< /Size 7 /Root 1 0 R /Info 6 0 R >>
+startxref
+1862
+%%EOF

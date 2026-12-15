@@ -768,6 +768,7 @@ export function buildSeed(now: Date = new Date()): Db {
     facilities,
     appointments,
     documents: [],
+    intakes: [],
     encounters,
     notes,
     diagnoses,

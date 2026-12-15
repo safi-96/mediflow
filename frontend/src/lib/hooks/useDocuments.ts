@@ -24,6 +24,21 @@ export const useUploadDocument = () =>
   useApiMutation((input: DocumentUpload) => api.documents.upload(input), [qk.documents.all]);
 export const useDeleteDocument = () =>
   useApiMutation((id: string) => api.documents.remove(id), [qk.documents.all]);
+/**
+ * File contents for the preview. Opening a preview is an audited view, so: one fetch per open
+ * (no refetch on focus/invalidation, nothing kept afterwards).
+ */
+export function useDocumentFile(id: string | null) {
+  return useQuery({
+    queryKey: ["document-file", id] as const,
+    queryFn: () => api.documents.view(id!),
+    enabled: !!id,
+    staleTime: Infinity,
+    gcTime: 0,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+}
 /** Download is a one-off action (audited), not cached. */
 export const useDownloadDocument = () =>
   useMutation({ mutationFn: (id: string) => api.documents.download(id) });

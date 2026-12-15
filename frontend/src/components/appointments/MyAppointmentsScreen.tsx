@@ -12,6 +12,7 @@ import { isUpcoming } from "@/lib/appointments/format";
 import { useAuth } from "@/lib/auth";
 import { useAppointments, useDirectory } from "@/lib/hooks";
 import { AppointmentActions } from "./AppointmentActions";
+import { IntakeLink } from "@/components/intake/IntakeLink";
 import { AppointmentCard } from "./AppointmentCard";
 
 /** `/portal/appointments`: Upcoming and History tabs with reschedule + cancel. */
@@ -53,7 +54,7 @@ export function MyAppointmentsScreen() {
           <TabsList className="h-11 rounded-xl border bg-white/70 p-1 backdrop-blur">
             <TabsTrigger
               value="upcoming"
-              className="rounded-lg px-4 data-active:bg-[linear-gradient(135deg,var(--brand-from),var(--brand-to))] data-active:text-white data-active:shadow-md"
+              className="rounded-lg px-4 data-active:bg-[linear-gradient(135deg,var(--brand-from),var(--brand-to))] data-active:text-white data-active:hover:text-white data-active:shadow-md"
             >
               Upcoming
               <span className="rounded-full bg-black/10 px-1.5 text-xs tabular-nums">
@@ -62,7 +63,7 @@ export function MyAppointmentsScreen() {
             </TabsTrigger>
             <TabsTrigger
               value="history"
-              className="rounded-lg px-4 data-active:bg-[linear-gradient(135deg,var(--brand-from),var(--brand-to))] data-active:text-white data-active:shadow-md"
+              className="rounded-lg px-4 data-active:bg-[linear-gradient(135deg,var(--brand-from),var(--brand-to))] data-active:text-white data-active:hover:text-white data-active:shadow-md"
             >
               History
               <span className="rounded-full bg-black/10 px-1.5 text-xs tabular-nums">
@@ -87,6 +88,7 @@ export function MyAppointmentsScreen() {
                     provider={dir.providerById.get(a.providerId)}
                     facility={dir.facilityById.get(a.facilityId)}
                     actions={<AppointmentActions appointment={a} size="sm" />}
+                    footer={<IntakeLink patientId={user?.patientId} appointmentId={a.id} />}
                   />
                 </div>
               ))

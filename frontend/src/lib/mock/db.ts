@@ -8,6 +8,7 @@ import type {
   Encounter,
   Facility,
   InsurancePolicy,
+  IntakeForm,
   Medication,
   Notification,
   Patient,
@@ -28,6 +29,7 @@ export interface Db {
   facilities: Facility[];
   appointments: Appointment[];
   documents: PatientDocument[];
+  intakes: IntakeForm[];
   encounters: Encounter[];
   notes: ClinicalNote[];
   diagnoses: Diagnosis[];

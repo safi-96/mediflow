@@ -1,5 +1,5 @@
-import { NavPlaceholder } from "@/components/layout/NavPlaceholder";
+import { IntakeScreen } from "@/components/intake/IntakeScreen";
 
 export default function Page() {
-  return <NavPlaceholder href="/portal/intake" />;
+  return <IntakeScreen />;
 }

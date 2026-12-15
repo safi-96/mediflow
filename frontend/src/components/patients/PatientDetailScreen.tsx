@@ -1,8 +1,17 @@
 "use client";
 
-import { ArrowLeft, CalendarPlus, ChevronDown, Pencil, UserRoundX } from "lucide-react";
+import {
+  ArrowLeft,
+  CalendarPlus,
+  ChevronDown,
+  ClipboardList,
+  FileText,
+  Pencil,
+  UserRound,
+  UserRoundX,
+} from "lucide-react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useSearchParams } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
 import { EmptyState } from "@/components/common/EmptyState";
@@ -18,6 +27,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { PatientDocumentsPanel } from "@/components/documents/PatientDocumentsPanel";
+import { PatientIntakePanel } from "@/components/intake/PatientIntakePanel";
 import { isApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { usePatient, useUpdatePatient } from "@/lib/hooks";
@@ -30,10 +42,25 @@ import { PatientDemographicsForm } from "./PatientDemographicsForm";
 import { PatientDetailsView } from "./PatientDetailsView";
 import { PatientHero } from "./PatientHero";
 
-/** `/reception/patients/[id]`: one patient, with edit demographics and status change. */
+const TAB_CLASS =
+  "rounded-lg px-4 data-active:bg-[linear-gradient(135deg,var(--brand-from),var(--brand-to))] data-active:text-white data-active:hover:text-white data-active:shadow-md";
+
+/**
+ * `/reception/patients/[id]` and `/provider/patients/[id]`: one patient. Tabs depend on the role:
+ * everyone sees the overview, providers also the intake form, providers and reception the documents.
+ */
 export function PatientDetailScreen() {
   const { id } = useParams<{ id: string }>();
-  const { can } = useAuth();
+  const { can, role } = useAuth();
+  const base = role === "provider" ? "/provider/patients" : "/reception/patients";
+  const showIntake = can("intake.view");
+  const showDocs = can("document.view_patient");
+  const requested = useSearchParams().get("tab");
+  const [tab, setTab] = useState<string>(
+    (requested === "intake" && showIntake) || (requested === "documents" && showDocs)
+      ? requested
+      : "overview",
+  );
   const { data: patient, isLoading, isError, error, refetch, isFetching } = usePatient(id);
   const update = useUpdatePatient();
   const [editing, setEditing] = useState(false);
@@ -41,7 +68,7 @@ export function PatientDetailScreen() {
 
   const back = (
     <Link
-      href="/reception/patients"
+      href={base}
       className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "-ml-2 mb-3")}
     >
       <ArrowLeft aria-hidden />
@@ -92,6 +119,33 @@ export function PatientDetailScreen() {
   }
 
   const otherStatuses = PatientStatusSchema.options.filter((s) => s !== patient.status);
+
+  const overview = editing ? (
+    <Card>
+      <CardHeader>
+        <CardTitle>Edit demographics</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <PatientDemographicsForm
+          key={patient.updatedAt}
+          variant="full"
+          patient={patient}
+          submitLabel="Save changes"
+          onCancel={() => setEditing(false)}
+          onSubmit={async (values) => {
+            await update.mutateAsync({
+              id: patient.id,
+              patch: { ...formValuesToPatch(values, patient), demographicsComplete: true },
+            });
+            toast.success("Demographics updated");
+            setEditing(false);
+          }}
+        />
+      </CardContent>
+    </Card>
+  ) : (
+    <PatientDetailsView patient={patient} />
+  );
 
   return (
     <>
@@ -150,31 +204,41 @@ export function PatientDetailScreen() {
         }
       />
 
-      {editing ? (
-        <Card>
-          <CardHeader>
-            <CardTitle>Edit demographics</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <PatientDemographicsForm
-              key={patient.updatedAt}
-              variant="full"
-              patient={patient}
-              submitLabel="Save changes"
-              onCancel={() => setEditing(false)}
-              onSubmit={async (values) => {
-                await update.mutateAsync({
-                  id: patient.id,
-                  patch: { ...formValuesToPatch(values, patient), demographicsComplete: true },
-                });
-                toast.success("Demographics updated");
-                setEditing(false);
-              }}
-            />
-          </CardContent>
-        </Card>
+      {showIntake || showDocs ? (
+        <Tabs value={tab} onValueChange={(v) => setTab(String(v))} className="gap-5">
+          <TabsList className="h-11 rounded-xl border bg-white/70 p-1 backdrop-blur">
+            <TabsTrigger value="overview" className={TAB_CLASS}>
+              <UserRound aria-hidden />
+              Overview
+            </TabsTrigger>
+            {showIntake && (
+              <TabsTrigger value="intake" className={TAB_CLASS}>
+                <ClipboardList aria-hidden />
+                Intake form
+              </TabsTrigger>
+            )}
+            {showDocs && (
+              <TabsTrigger value="documents" className={TAB_CLASS}>
+                <FileText aria-hidden />
+                Documents
+              </TabsTrigger>
+            )}
+          </TabsList>
+          <TabsContent value="overview">{overview}</TabsContent>
+          {showIntake && (
+            <TabsContent value="intake">
+              <PatientIntakePanel patientId={patient.id} />
+            </TabsContent>
+          )}
+          {showDocs && (
+            <TabsContent value="documents">
+              <PatientDocumentsPanel patientId={patient.id} />
+            </TabsContent>
+          )}
+        </Tabs>
       ) : (
-        <PatientDetailsView patient={patient} />
+        // Nothing else to show (e.g. admin): the page stays exactly as before, no tab bar.
+        overview
       )}
 
       <ChangeStatusDialog

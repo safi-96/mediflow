@@ -1,3 +1,4 @@
+import { createBlobStore, type BlobStore } from "./blobStore";
 import { DB_VERSION, type Db } from "./db";
 import { buildSeed } from "./seed";
 
@@ -26,14 +27,16 @@ export interface MockStore {
   transact<T>(fn: (db: Db) => T): T;
   /** Re-seed the db and persist it. */
   reset(): void;
-  /** Binary blobs (document files as data URLs) live outside the main db to avoid bloating it. */
-  setBlob(key: string, dataUrl: string): void;
-  getBlob(key: string): string | undefined;
-  deleteBlob(key: string): void;
+  /** Binary blobs (document files as data URLs) live outside the main db (IndexedDB, memory fallback). */
+  setBlob(key: string, dataUrl: string): Promise<void>;
+  getBlob(key: string): Promise<string | undefined>;
+  deleteBlob(key: string): Promise<void>;
 }
 
 export interface MockStoreOptions {
   storage?: StorageLike;
+  /** Custom blob store (tests); defaults to IndexedDB with an in-memory fallback. */
+  blobs?: BlobStore;
   key?: string;
   seed?: () => Db;
 }
@@ -56,11 +59,10 @@ function defaultStorage(): StorageLike {
 
 export function createMockStore(opts: MockStoreOptions = {}): MockStore {
   const key = opts.key ?? DEFAULT_KEY;
-  const blobKey = `${key}.blobs`;
   const seed = opts.seed ?? (() => buildSeed());
   let storage: StorageLike | null = null;
   let db: Db | null = null;
-  let blobs: Record<string, string> | null = null;
+  const blobs = opts.blobs ?? createBlobStore(`${key}.blobs`);
 
   const getStorage = () => (storage ??= opts.storage ?? defaultStorage());
 
@@ -78,7 +80,11 @@ export function createMockStore(opts: MockStoreOptions = {}): MockStore {
       const raw = getStorage().getItem(key);
       if (raw) {
         const parsed = JSON.parse(raw) as Db;
-        if (parsed.version === DB_VERSION) return (db = parsed);
+        if (parsed.version === DB_VERSION) {
+          // Collections added after a user's data was saved start empty instead of wiping their demo data.
+          parsed.intakes ??= [];
+          return (db = parsed);
+        }
       }
     } catch {
       /* corrupt: reseed */
@@ -86,23 +92,6 @@ export function createMockStore(opts: MockStoreOptions = {}): MockStore {
     db = seed();
     persist();
     return db;
-  }
-
-  function loadBlobs(): Record<string, string> {
-    if (blobs) return blobs;
-    try {
-      blobs = JSON.parse(getStorage().getItem(blobKey) ?? "{}") as Record<string, string>;
-    } catch {
-      blobs = {};
-    }
-    return blobs;
-  }
-  function persistBlobs() {
-    try {
-      getStorage().setItem(blobKey, JSON.stringify(blobs));
-    } catch {
-      /* too big for localStorage: stays in memory for this session (IndexedDB comes in Prompt 5) */
-    }
   }
 
   return {
@@ -116,19 +105,12 @@ export function createMockStore(opts: MockStoreOptions = {}): MockStore {
     },
     reset() {
       db = seed();
-      blobs = {};
       persist();
-      persistBlobs();
+      void blobs.clear();
     },
-    setBlob(k, dataUrl) {
-      loadBlobs()[k] = dataUrl;
-      persistBlobs();
-    },
-    getBlob: (k) => loadBlobs()[k],
-    deleteBlob(k) {
-      delete loadBlobs()[k];
-      persistBlobs();
-    },
+    setBlob: (k, dataUrl) => blobs.set(k, dataUrl),
+    getBlob: (k) => blobs.get(k),
+    deleteBlob: (k) => blobs.delete(k),
   };
 }
 

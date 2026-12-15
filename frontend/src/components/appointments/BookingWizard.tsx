@@ -6,6 +6,7 @@ import {
   CalendarCheck,
   CalendarPlus,
   Check,
+  ClipboardList,
   Loader2,
   MapPin,
   Pencil,
@@ -210,6 +211,22 @@ export function BookingWizard({
             <Row label="Where" value={f ? `${f.name}` : "—"} />
             <Row label="Reason" value={booked.reason} />
           </dl>
+          {mode === "patient" && (
+            <Link
+              href={`/portal/intake?appointmentId=${booked.id}`}
+              className="group flex w-full items-center gap-3 rounded-2xl border border-primary/25 bg-primary/5 p-3.5 text-left transition-colors hover:bg-primary/10"
+            >
+              <ClipboardList className="size-5 shrink-0 text-primary" aria-hidden />
+              <span className="min-w-0 flex-1 text-sm">
+                <span className="block font-medium">Save time at your visit</span>
+                <span className="text-muted-foreground">Fill out your intake form now.</span>
+              </span>
+              <ArrowRight
+                className="size-4 shrink-0 text-primary transition-transform group-hover:translate-x-0.5"
+                aria-hidden
+              />
+            </Link>
+          )}
           <div className="flex w-full flex-wrap justify-center gap-2 pt-1">
             <Link href={listHref} className={buttonVariants()}>
               <CalendarCheck aria-hidden />

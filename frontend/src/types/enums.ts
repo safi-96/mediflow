@@ -47,11 +47,29 @@ export const DocumentTypeSchema = z.enum([
 ]);
 export type DocumentType = z.infer<typeof DocumentTypeSchema>;
 
+/** Files a patient may upload (checked by the form and again by the API). */
+export const ALLOWED_DOCUMENT_MIME_TYPES = [
+  "application/pdf",
+  "image/png",
+  "image/jpeg",
+  "text/plain",
+] as const;
+export const MAX_DOCUMENT_BYTES = 10 * 1024 * 1024;
+
 export const DocumentStatusSchema = z.enum(["uploaded", "processing", "processed", "failed"]);
 export type DocumentStatus = z.infer<typeof DocumentStatusSchema>;
 
 export const ClinicalItemStatusSchema = z.enum(["active", "inactive"]);
 export type ClinicalItemStatus = z.infer<typeof ClinicalItemStatusSchema>;
+
+export const IntakeStatusSchema = z.enum(["draft", "submitted"]);
+export type IntakeStatus = z.infer<typeof IntakeStatusSchema>;
+
+export const SmokingStatusSchema = z.enum(["never", "former", "current"]);
+export type SmokingStatus = z.infer<typeof SmokingStatusSchema>;
+
+export const AlcoholUseSchema = z.enum(["none", "occasional", "moderate", "heavy"]);
+export type AlcoholUse = z.infer<typeof AlcoholUseSchema>;
 
 export const MedicationStatusSchema = z.enum(["active", "stopped"]);
 export type MedicationStatus = z.infer<typeof MedicationStatusSchema>;
@@ -67,6 +85,7 @@ export const NotificationTypeSchema = z.enum([
   "appointment_rescheduled",
   "appointment_cancelled",
   "appointment_status_changed",
+  "intake_submitted",
   "document_processed",
   "note_ready_for_review",
   "eligibility_checked",

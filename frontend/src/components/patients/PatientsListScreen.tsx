@@ -37,6 +37,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { useAuth } from "@/lib/auth";
 import { useDebouncedValue, usePatientStats, usePatients } from "@/lib/hooks";
 import {
   ageFromBirthDate,
@@ -61,9 +62,11 @@ const STATUS_FILTER_ITEMS = [
   })),
 ];
 
-/** `/reception/patients`: search, filter, page through patients and register new ones. */
+/** `/reception/patients` and `/provider/patients`: search, filter and page through patients (reception can also register). */
 export function PatientsListScreen() {
   const router = useRouter();
+  const { role, can } = useAuth();
+  const base = role === "provider" ? "/provider/patients" : "/reception/patients";
   const [searchInput, setSearchInput] = useState("");
   const [birthDate, setBirthDate] = useState("");
   const [status, setStatus] = useState<"all" | PatientStatus>("all");
@@ -95,10 +98,14 @@ export function PatientsListScreen() {
   return (
     <>
       <PageHeader
-        eyebrow="Front desk"
+        eyebrow={role === "provider" ? "Clinical" : "Front desk"}
         title="Patients"
-        description="Search, register and update patients."
-        actions={<RegisterPatientDialog />}
+        description={
+          role === "provider"
+            ? "Search patients and open their intake forms and documents."
+            : "Search, register and update patients."
+        }
+        actions={can("patient.register") ? <RegisterPatientDialog /> : undefined}
       />
 
       <section
@@ -242,8 +249,10 @@ export function PatientsListScreen() {
             <EmptyState
               icon={Users}
               title="No patients yet"
-              description="Register the first patient to get started."
-              action={<RegisterPatientDialog />}
+              description={
+                can("patient.register") ? "Register the first patient to get started." : undefined
+              }
+              action={can("patient.register") ? <RegisterPatientDialog /> : undefined}
             />
           )
         ) : data ? (
@@ -264,11 +273,11 @@ export function PatientsListScreen() {
                     <TableRow
                       key={p.id}
                       className="cursor-pointer"
-                      onClick={() => router.push(`/reception/patients/${p.id}`)}
+                      onClick={() => router.push(`${base}/${p.id}`)}
                     >
                       <TableCell>
                         <Link
-                          href={`/reception/patients/${p.id}`}
+                          href={`${base}/${p.id}`}
                           className="flex items-center gap-3 rounded-md outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
                         >
                           <GradientAvatar name={patientFullName(p)} initials={patientInitials(p)} />

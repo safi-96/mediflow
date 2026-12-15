@@ -13,6 +13,8 @@ import type {
   EligibilityCheck,
   Encounter,
   EncounterCreate,
+  IntakeForm,
+  IntakeSave,
   EncounterStatus,
   ExtractionResult,
   Facility,
@@ -37,6 +39,12 @@ import type {
   Vital,
   VitalCreate,
 } from "@/types";
+
+export interface DocumentContent {
+  fileName: string;
+  mimeType: string;
+  dataUrl: string;
+}
 
 export interface Page<T> {
   items: T[];
@@ -138,8 +146,21 @@ export interface ApiClient {
     list(patientId: string): Promise<PatientDocument[]>;
     get(id: string): Promise<PatientDocument>;
     upload(input: DocumentUpload): Promise<PatientDocument>;
-    download(id: string): Promise<{ fileName: string; mimeType: string; dataUrl: string }>;
+    /** Open the file for on-screen preview. Audited as `document.viewed`. */
+    view(id: string): Promise<DocumentContent>;
+    /** Save the file to disk. Audited as `document.downloaded`. */
+    download(id: string): Promise<DocumentContent>;
     remove(id: string): Promise<void>;
+  };
+  intake: {
+    /** The patient's form for one visit (or the general form when no appointment). Null if none yet. */
+    get(query: { patientId: string; appointmentId?: string }): Promise<IntakeForm | null>;
+    /** All of a patient's forms, newest first. Providers only ever see submitted forms. */
+    list(patientId: string): Promise<IntakeForm[]>;
+    /** Autosave. Creates the draft on first call; rejects once the form has been submitted. */
+    saveDraft(input: IntakeSave): Promise<IntakeForm>;
+    /** Validate, save and lock the form. Notifies the provider of a linked appointment. */
+    submit(input: IntakeSave): Promise<IntakeForm>;
   };
   encounters: {
     list(filter?: {

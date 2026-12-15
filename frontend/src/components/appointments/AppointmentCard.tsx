@@ -35,6 +35,7 @@ export function AppointmentCard({
   facility,
   muted,
   actions,
+  footer,
   className,
 }: {
   appointment: Appointment;
@@ -42,6 +43,8 @@ export function AppointmentCard({
   facility?: Facility;
   muted?: boolean;
   actions?: ReactNode;
+  /** Full-width strip under the card body (e.g. the intake form status). */
+  footer?: ReactNode;
   className?: string;
 }) {
   return (
@@ -99,6 +102,7 @@ export function AppointmentCard({
         </div>
         {actions && <div className="w-full sm:w-auto">{actions}</div>}
       </div>
+      {footer && <div className="mt-4 border-t border-dashed pt-3">{footer}</div>}
     </article>
   );
 }

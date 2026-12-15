@@ -11,13 +11,17 @@ import {
   IsoDateTimeSchema,
 } from "./common";
 import {
+  ALLOWED_DOCUMENT_MIME_TYPES,
+  MAX_DOCUMENT_BYTES,
   AppointmentStatusSchema,
   ClinicalItemStatusSchema,
   DocumentStatusSchema,
   DocumentTypeSchema,
   EligibilityStatusSchema,
   EncounterStatusSchema,
+  AlcoholUseSchema,
   GenderSchema,
+  IntakeStatusSchema,
   MedicationStatusSchema,
   NoteStatusSchema,
   NotificationTypeSchema,
@@ -25,6 +29,7 @@ import {
   PolicyPrioritySchema,
   RoleSchema,
   SeveritySchema,
+  SmokingStatusSchema,
   UserStatusSchema,
 } from "./enums";
 
@@ -140,6 +145,68 @@ export const PatientDocumentSchema = z.object({
   deletedAt: IsoDateTimeSchema.optional(),
 });
 export type PatientDocument = z.infer<typeof PatientDocumentSchema>;
+
+// ------------------------------------------------------------- intake_forms
+/** One current medication the patient reports. Free text on purpose: patients type what they know. */
+export const IntakeMedicationSchema = z.object({
+  name: z.string().max(120).default(""),
+  dose: z.string().max(60).default(""),
+  frequency: z.string().max(60).default(""),
+});
+export type IntakeMedication = z.infer<typeof IntakeMedicationSchema>;
+
+export const IntakeAllergySchema = z.object({
+  substance: z.string().max(120).default(""),
+  reaction: z.string().max(120).default(""),
+  severity: SeveritySchema.optional(),
+});
+export type IntakeAllergy = z.infer<typeof IntakeAllergySchema>;
+
+/** The structured JSON a patient fills in. Everything has a default so a draft can be half empty. */
+export const IntakeDataSchema = z.object({
+  chiefComplaint: z.string().max(500).default(""),
+  symptoms: z
+    .object({
+      description: z.string().max(2000).default(""),
+      onset: z.string().max(120).default(""),
+      /** 0 (none) to 10 (worst imaginable). */
+      severity: z.number().int().min(0).max(10).optional(),
+    })
+    .default({ description: "", onset: "" }),
+  medications: z.array(IntakeMedicationSchema).max(30).default([]),
+  noMedications: z.boolean().default(false),
+  allergies: z.array(IntakeAllergySchema).max(30).default([]),
+  noKnownAllergies: z.boolean().default(false),
+  history: z
+    .object({
+      medical: z.string().max(2000).default(""),
+      surgical: z.string().max(2000).default(""),
+      family: z.string().max(2000).default(""),
+    })
+    .default({ medical: "", surgical: "", family: "" }),
+  social: z
+    .object({
+      smoking: SmokingStatusSchema.optional(),
+      alcohol: AlcoholUseSchema.optional(),
+      notes: z.string().max(500).default(""),
+    })
+    .default({ notes: "" }),
+  consent: z.boolean().default(false),
+});
+export type IntakeData = z.infer<typeof IntakeDataSchema>;
+
+export const IntakeFormSchema = z.object({
+  id: IdSchema,
+  patientId: IdSchema,
+  /** Set when the form was filled in for one specific visit. */
+  appointmentId: IdSchema.optional(),
+  status: IntakeStatusSchema,
+  data: IntakeDataSchema,
+  submittedAt: IsoDateTimeSchema.optional(),
+  submittedBy: IdSchema.optional(),
+  ...timestamps,
+});
+export type IntakeForm = z.infer<typeof IntakeFormSchema>;
 
 // ------------------------------------------------------------- encounters (FHIR Encounter-like)
 export const EncounterSchema = z.object({
@@ -398,17 +465,29 @@ export type ProviderUpdate = z.input<typeof ProviderUpdateSchema>;
 export const FacilityCreateSchema = FacilitySchema.omit(omitAuto);
 export type FacilityCreate = z.input<typeof FacilityCreateSchema>;
 
+export const IntakeSaveSchema = z.object({
+  patientId: IdSchema,
+  appointmentId: IdSchema.optional(),
+  data: IntakeDataSchema,
+});
+export type IntakeSave = z.input<typeof IntakeSaveSchema>;
+
 export const DocumentUploadSchema = z.object({
   patientId: IdSchema,
   appointmentId: IdSchema.optional(),
   type: DocumentTypeSchema,
   fileName: z.string().min(1),
-  mimeType: z.string().min(1),
+  mimeType: z
+    .string()
+    .refine(
+      (m) => (ALLOWED_DOCUMENT_MIME_TYPES as readonly string[]).includes(m),
+      "Only PDF, PNG, JPG and TXT files are supported",
+    ),
   sizeBytes: z
     .number()
     .int()
-    .nonnegative()
-    .max(10 * 1024 * 1024, "File must be 10MB or smaller"),
+    .positive("The file is empty")
+    .max(MAX_DOCUMENT_BYTES, "File must be 10MB or smaller"),
   /** Base64 data URL of the file (mock mode only). */
   dataUrl: z.string().min(1),
   /** Optional plain text for text-like files so the mock AI has something to read. */

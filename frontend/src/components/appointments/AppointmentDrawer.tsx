@@ -21,7 +21,7 @@ import {
 } from "@/components/ui/sheet";
 import { formatApptDayLong, formatApptRange, providerName } from "@/lib/appointments/format";
 import { useAuth } from "@/lib/auth";
-import { useAppointment, useDirectory, usePatient } from "@/lib/hooks";
+import { useAppointment, useDirectory, useIntake, usePatient } from "@/lib/hooks";
 import {
   ageFromBirthDate,
   formatBirthDate,
@@ -36,6 +36,7 @@ import { AppointmentActions } from "./AppointmentActions";
 import { DateTile } from "./AppointmentCard";
 import { AppointmentStatusBadge } from "./AppointmentStatusBadge";
 import { PatientStatusBadge } from "@/components/patients/PatientStatusBadge";
+import { IntakeStatusChip } from "@/components/intake/IntakeStatusChip";
 
 /** Side drawer with the patient summary and every action allowed for the current role. */
 export function AppointmentDrawer({
@@ -59,6 +60,8 @@ function DrawerBody({ id }: { id: string }) {
   const appt = useAppointment(id);
   const dir = useDirectory();
   const patient = usePatient(appt.data?.patientId);
+  // Providers only get submitted forms back, so "no form" reads as "not submitted yet".
+  const intake = useIntake(role === "provider" ? appt.data?.patientId : undefined, id);
 
   if (appt.isError)
     return (
@@ -130,9 +133,9 @@ function DrawerBody({ id }: { id: string }) {
               </dl>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <PatientStatusBadge status={p.status} />
-                {role === "receptionist" && (
+                {(role === "receptionist" || role === "provider") && (
                   <Link
-                    href={`/reception/patients/${p.id}`}
+                    href={`${role === "provider" ? "/provider/patients" : "/reception/patients"}/${p.id}`}
                     className="inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
                   >
                     Open patient record
@@ -164,6 +167,33 @@ function DrawerBody({ id }: { id: string }) {
             )}
           </dl>
         </section>
+
+        {role === "provider" && (
+          <section aria-labelledby="drawer-intake" className="space-y-3">
+            <h3
+              id="drawer-intake"
+              className="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+            >
+              Intake form
+            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border bg-white/70 p-4">
+              {intake.isLoading ? (
+                <Skeleton className="h-6 w-40" />
+              ) : (
+                <IntakeStatusChip status={intake.data?.status} />
+              )}
+              {intake.data?.status === "submitted" && (
+                <Link
+                  href={`/provider/patients/${a.patientId}?tab=intake`}
+                  className="inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
+                >
+                  View intake
+                  <ExternalLink className="size-3.5" aria-hidden />
+                </Link>
+              )}
+            </div>
+          </section>
+        )}
 
         <section aria-labelledby="drawer-actions" className="space-y-3">
           <h3

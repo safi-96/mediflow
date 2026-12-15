@@ -3,6 +3,7 @@ export * from "./usePatients";
 export * from "./useAppointments";
 export * from "./useClinical";
 export * from "./useDocuments";
+export * from "./useIntake";
 export * from "./useAdmin";
 export * from "./useDebouncedValue";
 export * from "./useDirectory";
