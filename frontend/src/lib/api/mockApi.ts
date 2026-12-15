@@ -18,6 +18,7 @@ import {
   UserCreateSchema,
   VitalCreateSchema,
 } from "@/types";
+import { format } from "date-fns";
 import type {
   Appointment,
   AppointmentStatus,
@@ -38,6 +39,7 @@ import {
 import type { Db } from "@/lib/mock/db";
 import { newId } from "@/lib/mock/ids";
 import { mockStore, type MockStore } from "@/lib/mock/store";
+import { generateSlots, validateWeeklyAvailability } from "@/lib/appointments/slots";
 import { can, type Permission } from "@/lib/rbac";
 import { ApiError } from "./errors";
 import type { ApiClient, ClinicalListApi, Page } from "./types";
@@ -215,6 +217,18 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
     );
   }
 
+  /** Where a notification link should lead for each role. */
+  const APPOINTMENTS_HOME: Record<string, string> = {
+    patient: "/portal/appointments",
+    provider: "/provider/appointments",
+    receptionist: "/reception/appointments",
+    admin: "/admin/audit",
+  };
+
+  /**
+   * One notification record per involved party: the patient, the provider and whoever made the
+   * change (so a receptionist also gets a confirmation in their bell). De-duplicated by user.
+   */
   function notifyAppointment(
     db: Db,
     appt: Appointment,
@@ -224,8 +238,51 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
   ) {
     const patient = db.patients.find((p) => p.id === appt.patientId);
     const provider = db.providers.find((p) => p.id === appt.providerId);
-    notify(db, patient?.userId, type, title, message, "/portal/appointments");
-    notify(db, provider?.userId, type, title, message, "/provider/appointments");
+    const recipients = new Set(
+      [patient?.userId, provider?.userId, db.session?.userId].filter((x): x is string => !!x),
+    );
+    for (const userId of recipients) {
+      const role = db.users.find((u) => u.id === userId)?.role ?? "patient";
+      notify(db, userId, type, title, message, APPOINTMENTS_HOME[role]);
+    }
+  }
+
+  const providerLabel = (db: Db, id: string) => {
+    const p = db.providers.find((x) => x.id === id);
+    return p
+      ? `${p.name.prefix ? `${p.name.prefix} ` : ""}${p.name.given.join(" ")} ${p.name.family}`
+      : "provider";
+  };
+  const describeAppointment = (db: Db, appt: Appointment, startIso = appt.start) => {
+    const patient = db.patients.find((p) => p.id === appt.patientId);
+    return `${patient ? fullName(patient) : "Patient"} with ${providerLabel(db, appt.providerId)}, ${format(new Date(startIso), "EEE MMM d 'at' h:mm a")}`;
+  };
+
+  /** Must be one of the provider's real working-hour windows, and still in the future. */
+  function assertBookableWindow(db: Db, providerId: string, start: string, end: string) {
+    const prov = must(db.providers, providerId, "Provider");
+    if (Date.parse(end) <= Date.parse(start))
+      throw new ApiError("validation", "end must be after start");
+    if (Date.parse(start) <= now().getTime())
+      throw new ApiError("validation", "Choose a time in the future");
+    const s = new Date(start);
+    const key = `${s.getFullYear()}-${String(s.getMonth() + 1).padStart(2, "0")}-${String(s.getDate()).padStart(2, "0")}`;
+    const ok = generateSlots(prov, key).some(
+      (w) => Date.parse(w.start) === Date.parse(start) && Date.parse(w.end) === Date.parse(end),
+    );
+    if (!ok) throw new ApiError("validation", "That time is outside the provider's working hours");
+  }
+
+  /** May the logged-in user act on this appointment? Patients: own. Providers: own schedule. */
+  function assertCanTouch(db: Db, appt: Appointment, actor: Actor, verb: string): void {
+    if (actor.role === "receptionist") return;
+    if (actor.role === "patient" && appt.patientId === ownPatientId(db)) return;
+    if (
+      actor.role === "provider" &&
+      appt.providerId === db.users.find((u) => u.id === actor.id)?.providerId
+    )
+      return;
+    throw new ApiError("forbidden", `You cannot ${verb} this appointment`);
   }
 
   // ---- generic factory for diagnoses / medications / allergies
@@ -582,9 +639,19 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
       list: (f = {}) =>
         run(() =>
           store.query((db) => {
+            const actor = requireActor(db);
+            if (
+              !can(actor.role, "appointment.view_own") &&
+              !can(actor.role, "appointment.view_all") &&
+              !can(actor.role, "appointment.view_provider_schedule")
+            )
+              throw new ApiError("forbidden", "You do not have permission to do that");
             const statuses = f.status ? (Array.isArray(f.status) ? f.status : [f.status]) : null;
+            // Patients only ever see their own appointments, whatever filter they send.
+            const patientId = actor.role === "patient" ? ownPatientId(db as Db) : f.patientId;
+            if (actor.role === "patient" && !patientId) return [];
             return db.appointments
-              .filter((a) => !f.patientId || a.patientId === f.patientId)
+              .filter((a) => !patientId || a.patientId === patientId)
               .filter((a) => !f.providerId || a.providerId === f.providerId)
               .filter((a) => !f.facilityId || a.facilityId === f.facilityId)
               .filter((a) => !statuses || statuses.includes(a.status))
@@ -594,43 +661,30 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
           }),
         ),
 
-      get: (id) => run(() => store.query((db) => must(db.appointments, id, "Appointment"))),
+      get: (id) =>
+        run(() =>
+          store.query((db) => {
+            const actor = requireActor(db);
+            const appt = must(db.appointments, id, "Appointment");
+            if (actor.role === "patient" && appt.patientId !== ownPatientId(db as Db))
+              throw new ApiError("forbidden", "That is not your appointment");
+            return appt;
+          }),
+        ),
 
       getSlots: (providerId, date) =>
         run(() =>
           store.query((db) => {
+            requireActor(db);
             const prov = must(db.providers, providerId, "Provider");
             if (!/^\d{4}-\d{2}-\d{2}$/.test(date))
               throw new ApiError("validation", "date must be YYYY-MM-DD");
-            const [y, m, d] = date.split("-").map(Number);
-            const dow = new Date(y, m - 1, d).getDay();
-            const slots: { start: string; end: string; available: boolean }[] = [];
-            const toMin = (hhmm: string) => {
-              const [h, mm] = hhmm.split(":").map(Number);
-              return h * 60 + mm;
-            };
-            if (!prov.active) return slots;
-            const dur = prov.appointmentDurationMin;
-            for (const w of prov.weeklyAvailability.filter((x) => x.dayOfWeek === dow)) {
-              for (let t = toMin(w.start); t + dur <= toMin(w.end); t += dur) {
-                const start = new Date(y, m - 1, d, Math.floor(t / 60), t % 60).toISOString();
-                const end = new Date(
-                  y,
-                  m - 1,
-                  d,
-                  Math.floor((t + dur) / 60),
-                  (t + dur) % 60,
-                ).toISOString();
-                slots.push({
-                  start,
-                  end,
-                  available:
-                    Date.parse(start) > now().getTime() &&
-                    !hasConflict(db as Db, providerId, start, end),
-                });
-              }
-            }
-            return slots.sort((a, b) => a.start.localeCompare(b.start));
+            return generateSlots(prov, date).map((w) => ({
+              ...w,
+              available:
+                Date.parse(w.start) > now().getTime() &&
+                !hasConflict(db as Db, providerId, w.start, w.end),
+            }));
           }),
         ),
 
@@ -640,15 +694,23 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
             const actor = requireActor(db);
             const data = parse(AppointmentCreateSchema, input);
             const patient = must(db.patients, data.patientId, "Patient");
-            must(db.providers, data.providerId, "Provider");
-            must(db.facilities, data.facilityId, "Facility");
-            if (Date.parse(data.end) <= Date.parse(data.start))
-              throw new ApiError("validation", "end must be after start");
+            const isOwn =
+              can(actor.role, "appointment.book_own") && data.patientId === ownPatientId(db);
+            if (!isOwn && !can(actor.role, "appointment.schedule_for_patient"))
+              throw new ApiError("forbidden", "You can only book appointments for yourself");
+            if (patient.status !== "active")
+              throw new ApiError("conflict", "This patient record is not active");
+            const prov = must(db.providers, data.providerId, "Provider");
+            const fac = must(db.facilities, data.facilityId, "Facility");
+            if (prov.facilityId !== fac.id)
+              throw new ApiError("validation", "That provider does not work at this facility");
+            assertBookableWindow(db, data.providerId, data.start, data.end);
             if (hasConflict(db, data.providerId, data.start, data.end))
               throw new ApiError("conflict", "That time slot is no longer available");
             const ts = stamp();
             const appt: Appointment = {
               ...data,
+              status: "booked",
               id: newId("apt"),
               createdBy: actor.id!,
               createdAt: ts,
@@ -659,15 +721,15 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
               action: "appointment.created",
               entityType: "appointment",
               entityId: appt.id,
-              summary: `Appointment ${appt.status} for ${fullName(patient)}`,
-              after: { start: appt.start, providerId: appt.providerId },
+              summary: `Appointment booked for ${fullName(patient)}`,
+              after: { start: appt.start, providerId: appt.providerId, status: appt.status },
             });
             notifyAppointment(
               db,
               appt,
               "appointment_booked",
               "Appointment booked",
-              `${fullName(patient)} has an appointment on ${new Date(appt.start).toLocaleString()}.`,
+              describeAppointment(db, appt),
             );
             return appt;
           }),
@@ -676,18 +738,18 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
       reschedule: (id, { start, end }) =>
         run(() =>
           store.transact((db) => {
-            requireActor(db);
+            const actor = requireActor(db);
             const appt = must(db.appointments, id, "Appointment");
-            if (APPOINTMENT_TRANSITIONS[appt.status].length === 0)
+            assertCanTouch(db, appt, actor, "reschedule");
+            if (!SLOT_BLOCKING_STATUSES.includes(appt.status))
               throw new ApiError("conflict", `A ${appt.status} appointment cannot be rescheduled`);
-            if (Date.parse(end) <= Date.parse(start))
-              throw new ApiError("validation", "end must be after start");
+            assertBookableWindow(db, appt.providerId, start, end);
             if (hasConflict(db, appt.providerId, start, end, id))
               throw new ApiError("conflict", "That time slot is no longer available");
             const before = { start: appt.start, end: appt.end, status: appt.status };
             appt.start = start;
             appt.end = end;
-            if (appt.status === "requested") appt.status = "booked";
+            if (appt.status === "requested" || appt.status === "checked_in") appt.status = "booked";
             appt.updatedAt = stamp();
             audit(db, {
               action: "appointment.rescheduled",
@@ -697,13 +759,12 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
               before,
               after: { start, end, status: appt.status },
             });
-            const patient = db.patients.find((p) => p.id === appt.patientId);
             notifyAppointment(
               db,
               appt,
               "appointment_rescheduled",
               "Appointment rescheduled",
-              `${patient ? fullName(patient) : "Patient"} moved to ${new Date(start).toLocaleString()}.`,
+              `${describeAppointment(db, appt)} (was ${format(new Date(before.start), "EEE MMM d 'at' h:mm a")}).`,
             );
             return appt;
           }),
@@ -712,8 +773,20 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
       setStatus: (id, status, reason) =>
         run(() =>
           store.transact((db) => {
-            requireActor(db);
+            const actor = requireActor(db);
             const appt = must(db.appointments, id, "Appointment");
+            assertCanTouch(db, appt, actor, "change");
+            // Who may make which change (patients can only cancel their own visit).
+            const allowed =
+              status === "cancelled"
+                ? true
+                : status === "checked_in"
+                  ? can(actor.role, "appointment.check_in")
+                  : status === "completed"
+                    ? actor.role === "provider"
+                    : can(actor.role, "appointment.update_status");
+            if (!allowed)
+              throw new ApiError("forbidden", `You cannot mark this appointment as ${status}`);
             if (!APPOINTMENT_TRANSITIONS[appt.status].includes(status))
               throw new ApiError(
                 "conflict",
@@ -721,7 +794,7 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
               );
             const prev = appt.status;
             appt.status = status;
-            if (status === "cancelled" && reason) appt.cancelReason = reason;
+            if (status === "cancelled" && reason?.trim()) appt.cancelReason = reason.trim();
             appt.updatedAt = stamp();
             audit(db, {
               action:
@@ -730,16 +803,27 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
               entityId: id,
               summary: `Appointment ${prev} -> ${status}`,
               before: { status: prev },
-              after: { status, ...(reason ? { reason } : {}) },
+              after: { status, ...(reason?.trim() ? { reason: reason.trim() } : {}) },
             });
             if (status === "cancelled") {
-              const patient = db.patients.find((p) => p.id === appt.patientId);
               notifyAppointment(
                 db,
                 appt,
                 "appointment_cancelled",
                 "Appointment cancelled",
-                `${patient ? fullName(patient) : "Patient"}'s appointment was cancelled.`,
+                `${describeAppointment(db, appt)}${reason?.trim() ? `. Reason: ${reason.trim()}` : ""}`,
+              );
+            } else {
+              const label =
+                { checked_in: "checked in", completed: "completed", no_show: "marked as no-show" }[
+                  status as "checked_in" | "completed" | "no_show"
+                ] ?? status;
+              notifyAppointment(
+                db,
+                appt,
+                "appointment_status_changed",
+                `Appointment ${label}`,
+                describeAppointment(db, appt),
               );
             }
             return appt;
@@ -1311,18 +1395,33 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
       update: (id, patch) =>
         run(() =>
           store.transact((db) => {
-            requireActor(db);
+            const actor = requireActor(db);
             const p = must(db.providers, id, "Provider");
+            const isAdmin = can(actor.role, "provider.configure");
+            const ownProvider = db.users.find((u) => u.id === actor.id)?.providerId;
+            const isOwnHours =
+              can(actor.role, "availability.manage_own") &&
+              ownProvider === id &&
+              Object.keys(patch).every(
+                (k) => k === "weeklyAvailability" || k === "appointmentDurationMin",
+              );
+            if (!isAdmin && !isOwnHours)
+              throw new ApiError("forbidden", "You cannot change this provider");
+            const data = parse(ProviderUpdateSchema, patch);
+            if (data.weeklyAvailability) {
+              const problem = validateWeeklyAvailability(data.weeklyAvailability);
+              if (problem) throw new ApiError("validation", problem);
+            }
             const before = structuredClone(p);
-            Object.assign(p, onlyProvided(parse(ProviderUpdateSchema, patch), patch), {
+            Object.assign(p, onlyProvided(data, patch), {
               updatedAt: stamp(),
             });
             const diff = changedFields(before, p);
             audit(db, {
-              action: "provider.updated",
+              action: isAdmin ? "provider.updated" : "provider.availability_updated",
               entityType: "provider",
               entityId: id,
-              summary: "Provider configuration updated",
+              summary: isAdmin ? "Provider configuration updated" : "Working hours updated",
               ...(diff ?? {}),
             });
             return p;

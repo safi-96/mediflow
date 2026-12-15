@@ -66,6 +66,7 @@ export const NotificationTypeSchema = z.enum([
   "appointment_booked",
   "appointment_rescheduled",
   "appointment_cancelled",
+  "appointment_status_changed",
   "document_processed",
   "note_ready_for_review",
   "eligibility_checked",

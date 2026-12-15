@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, ChevronDown, Pencil, UserRoundX } from "lucide-react";
+import { ArrowLeft, CalendarPlus, ChevronDown, Pencil, UserRoundX } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useState } from "react";
@@ -123,6 +123,18 @@ export function PatientDetailScreen() {
                   ))}
                 </DropdownMenuContent>
               </DropdownMenu>
+            )}
+            {can("appointment.schedule_for_patient") && patient.status === "active" && (
+              <Link
+                href={`/reception/appointments/new?patientId=${patient.id}`}
+                className={cn(
+                  buttonVariants({ variant: "outline" }),
+                  "border-white/25 bg-white/10 text-white hover:border-white/40 hover:bg-white/20 hover:text-white",
+                )}
+              >
+                <CalendarPlus aria-hidden />
+                Schedule appointment
+              </Link>
             )}
             {can("patient.edit_demographics") && !editing && (
               <Button

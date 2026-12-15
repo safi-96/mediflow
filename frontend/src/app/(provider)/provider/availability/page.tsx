@@ -1,5 +1,5 @@
-import { NavPlaceholder } from "@/components/layout/NavPlaceholder";
+import { AvailabilityScreen } from "@/components/appointments/AvailabilityScreen";
 
 export default function Page() {
-  return <NavPlaceholder href="/provider/availability" />;
+  return <AvailabilityScreen />;
 }

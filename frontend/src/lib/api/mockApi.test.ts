@@ -417,3 +417,190 @@ describe("patient access rules", () => {
     expect(auditCount()).toBe(n);
   });
 });
+
+describe("appointments: roles, notifications and rules", () => {
+  const FRIDAY = "2026-03-06";
+  const freeSlot = async (providerId = "prov_1", date = FRIDAY, i = 0) =>
+    (await api.appointments.getSlots(providerId, date)).filter((s) => s.available)[i];
+  const book = async (patientId: string, i = 0, providerId = "prov_1") => {
+    const slot = await freeSlot(providerId, FRIDAY, i);
+    return api.appointments.create({
+      patientId,
+      providerId,
+      facilityId: providerId === "prov_3" ? "fac_2" : "fac_1",
+      start: slot.start,
+      end: slot.end,
+      reason: "Test visit",
+    });
+  };
+  const notesFor = (userId: string) =>
+    store.query((db) => db.notifications.filter((n) => n.userId === userId));
+
+  it("a patient books for themselves only", async () => {
+    await api.auth.login({ email: "jordan.ellis@example.com", password: "x" });
+    const appt = await book("pat_01");
+    expect(appt).toMatchObject({ status: "booked", patientId: "pat_01" });
+    expect((await code(book("pat_02", 1)))?.code).toBe("forbidden");
+  });
+
+  it("providers and admins cannot book", async () => {
+    await api.auth.login({ email: "dr.chen@example.com", password: "x" });
+    expect((await code(book("pat_01")))?.code).toBe("forbidden");
+    await api.auth.login({ email: "admin@example.com", password: "x" });
+    expect((await code(book("pat_01")))?.code).toBe("forbidden");
+  });
+
+  it("rejects times outside working hours, in the past, or at the wrong facility", async () => {
+    await api.auth.login({ email: "reception@example.com", password: "x" });
+    const slot = await freeSlot();
+    const base = {
+      patientId: "pat_06",
+      providerId: "prov_1",
+      facilityId: "fac_1",
+      start: slot.start,
+      end: slot.end,
+      reason: "x",
+    };
+    const odd = new Date(Date.parse(slot.start) + 7 * 60_000).toISOString();
+    expect((await code(api.appointments.create({ ...base, start: odd })))?.code).toBe("validation");
+    const past = (await api.appointments.getSlots("prov_1", "2026-03-04")).find(
+      (s) => Date.parse(s.start) < NOW.getTime(),
+    )!;
+    expect(
+      (await code(api.appointments.create({ ...base, start: past.start, end: past.end })))?.code,
+    ).toBe("validation");
+    expect((await code(api.appointments.create({ ...base, facilityId: "fac_2" })))?.code).toBe(
+      "validation",
+    );
+  });
+
+  it("will not book an inactive patient", async () => {
+    await api.auth.login({ email: "reception@example.com", password: "x" });
+    await api.patients.setStatus("pat_06", "inactive");
+    expect((await code(book("pat_06")))?.code).toBe("conflict");
+  });
+
+  it("patients only see their own appointments", async () => {
+    await api.auth.login({ email: "jordan.ellis@example.com", password: "x" });
+    const mine = await api.appointments.list({ patientId: "pat_02" }); // filter is ignored
+    expect(mine.length).toBeGreaterThan(0);
+    expect(mine.every((a) => a.patientId === "pat_01")).toBe(true);
+    expect((await code(api.appointments.get("apt_13")))?.code).toBe("forbidden"); // pat_02's
+  });
+
+  it("every booking/reschedule/cancel notifies patient, provider and the actor", async () => {
+    await api.auth.login({ email: "reception@example.com", password: "x" });
+    const appt = await book("pat_06");
+    const slot2 = await freeSlot("prov_1", FRIDAY, 3);
+    await api.appointments.reschedule(appt.id, { start: slot2.start, end: slot2.end });
+    await api.appointments.setStatus(appt.id, "cancelled", "Patient called");
+    for (const uid of ["usr_pat06", "usr_prov1", "usr_reception"]) {
+      const types = notesFor(uid).map((n) => n.type);
+      expect(types).toEqual(
+        expect.arrayContaining([
+          "appointment_booked",
+          "appointment_rescheduled",
+          "appointment_cancelled",
+        ]),
+      );
+    }
+    const audits = store.query((db) => db.auditLogs.map((a) => a.action));
+    expect(audits).toEqual(
+      expect.arrayContaining([
+        "appointment.created",
+        "appointment.rescheduled",
+        "appointment.cancelled",
+      ]),
+    );
+    expect(notesFor("usr_pat06").at(-1)?.message).toContain("Patient called");
+  });
+
+  it("check-in, completion and no-show also create notifications", async () => {
+    await api.auth.login({ email: "reception@example.com", password: "x" });
+    const a = await book("pat_06");
+    await api.appointments.setStatus(a.id, "checked_in");
+    expect(notesFor("usr_pat06").at(-1)).toMatchObject({
+      type: "appointment_status_changed",
+      title: "Appointment checked in",
+    });
+    await api.auth.login({ email: "dr.chen@example.com", password: "x" });
+    await api.appointments.setStatus(a.id, "completed");
+    expect(notesFor("usr_pat06").at(-1)?.title).toBe("Appointment completed");
+    await api.auth.login({ email: "reception@example.com", password: "x" });
+    const b = await book("pat_07", 1);
+    await api.appointments.setStatus(b.id, "no_show");
+    expect(notesFor("usr_pat07").at(-1)?.title).toBe("Appointment marked as no-show");
+  });
+
+  it("only the right role can change a status", async () => {
+    await api.auth.login({ email: "reception@example.com", password: "x" });
+    const a = await book("pat_01");
+    await api.auth.login({ email: "jordan.ellis@example.com", password: "x" });
+    expect((await code(api.appointments.setStatus(a.id, "checked_in")))?.code).toBe("forbidden");
+    expect((await code(api.appointments.setStatus(a.id, "no_show")))?.code).toBe("forbidden");
+    await api.auth.login({ email: "reception@example.com", password: "x" });
+    expect((await code(api.appointments.setStatus(a.id, "completed")))?.code).toBe("forbidden");
+    await api.auth.login({ email: "dr.okafor@example.com", password: "x" }); // not this provider
+    expect((await code(api.appointments.setStatus(a.id, "checked_in")))?.code).toBe("forbidden");
+    await api.auth.login({ email: "jordan.ellis@example.com", password: "x" });
+    expect((await api.appointments.setStatus(a.id, "cancelled")).status).toBe("cancelled");
+  });
+
+  it("a patient cannot touch someone else's appointment", async () => {
+    await api.auth.login({ email: "jordan.ellis@example.com", password: "x" });
+    const slot = await freeSlot("prov_1", FRIDAY, 5);
+    expect(
+      (await code(api.appointments.reschedule("apt_13", { start: slot.start, end: slot.end })))
+        ?.code,
+    ).toBe("forbidden");
+    expect((await code(api.appointments.setStatus("apt_13", "cancelled")))?.code).toBe("forbidden");
+  });
+
+  it("rescheduling into a taken slot conflicts; checked-in returns to booked", async () => {
+    await api.auth.login({ email: "reception@example.com", password: "x" });
+    const a = await book("pat_06", 0);
+    const b = await book("pat_07", 1);
+    expect(
+      (await code(api.appointments.reschedule(b.id, { start: a.start, end: a.end })))?.code,
+    ).toBe("conflict");
+    await api.appointments.setStatus(b.id, "checked_in");
+    const free = await freeSlot("prov_1", FRIDAY, 4);
+    const moved = await api.appointments.reschedule(b.id, { start: free.start, end: free.end });
+    expect(moved.status).toBe("booked");
+  });
+
+  it("a cancelled slot becomes bookable again", async () => {
+    await api.auth.login({ email: "reception@example.com", password: "x" });
+    const a = await book("pat_06");
+    await api.appointments.setStatus(a.id, "cancelled");
+    const again = (await api.appointments.getSlots("prov_1", FRIDAY)).find(
+      (s) => s.start === a.start,
+    );
+    expect(again?.available).toBe(true);
+  });
+
+  it("providers edit their own working hours only, and invalid hours are rejected", async () => {
+    await api.auth.login({ email: "dr.chen@example.com", password: "x" });
+    const hours = [{ dayOfWeek: 1, start: "08:00", end: "12:00" }];
+    const updated = await api.providers.update("prov_1", { weeklyAvailability: hours });
+    expect(updated.weeklyAvailability).toEqual(hours);
+    expect(lastAudit().action).toBe("provider.availability_updated");
+    expect((await api.appointments.getSlots("prov_1", "2026-03-09")).length).toBe(8); // Monday
+    expect((await api.appointments.getSlots("prov_1", FRIDAY)).length).toBe(0);
+    expect((await code(api.providers.update("prov_2", { weeklyAvailability: hours })))?.code).toBe(
+      "forbidden",
+    );
+    expect((await code(api.providers.update("prov_1", { specialty: "Hacking" })))?.code).toBe(
+      "forbidden",
+    );
+    expect(
+      (
+        await code(
+          api.providers.update("prov_1", {
+            weeklyAvailability: [{ dayOfWeek: 1, start: "12:00", end: "09:00" }],
+          }),
+        )
+      )?.code,
+    ).toBe("validation");
+  });
+});

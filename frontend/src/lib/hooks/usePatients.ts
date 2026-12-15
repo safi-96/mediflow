@@ -1,6 +1,7 @@
 "use client";
 
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useMemo } from "react";
 import { api, type PatientQuery } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import type { PatientCreate, PatientStatus, PatientUpdate } from "@/types";
@@ -63,3 +64,10 @@ export const useSetPatientStatus = () =>
     (v: { id: string; status: PatientStatus }) => api.patients.setStatus(v.id, v.status),
     [qk.patients.all],
   );
+
+/** id -> patient map for staff screens that need names next to ids (first 200 patients). */
+export function usePatientDirectory(enabled = true) {
+  const q = usePatients({ pageSize: 200 });
+  const map = useMemo(() => new Map((q.data?.items ?? []).map((p) => [p.id, p])), [q.data]);
+  return { ...q, enabled, patientById: map };
+}

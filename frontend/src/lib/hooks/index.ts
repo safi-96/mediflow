@@ -5,3 +5,5 @@ export * from "./useClinical";
 export * from "./useDocuments";
 export * from "./useAdmin";
 export * from "./useDebouncedValue";
+export * from "./useDirectory";
+export * from "./useNow";

@@ -6,6 +6,7 @@ import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { Button } from "@/components/ui/button";
 import { Form } from "@/components/ui/form";
+import { Stepper } from "@/components/common/Stepper";
 import { ErrorMessageBox } from "@/components/common/ErrorMessageBox";
 import { errorMessage } from "@/components/common/ErrorState";
 import {
@@ -145,7 +146,7 @@ export function PatientDemographicsForm(props: PatientDemographicsFormProps) {
         className="space-y-6"
         noValidate
       >
-        <WizardProgress current={step} />
+        <Stepper steps={STEPS} current={step} />
         <div>
           <h2 className="font-heading text-xl font-semibold">{STEPS[step].title}</h2>
           <p className="text-sm text-muted-foreground">
@@ -201,65 +202,6 @@ function firstOpenStep(patient?: Patient | null): number {
   const contactDone = patient.telecom.some((t) => t.system === "phone");
   if (personalDone && contactDone) return 2;
   return personalDone ? 1 : 0;
-}
-
-function WizardProgress({ current }: { current: number }) {
-  return (
-    <nav aria-label="Progress">
-      <ol className="flex items-center">
-        {STEPS.map((s, i) => {
-          const done = i < current;
-          const active = i === current;
-          return (
-            <li
-              key={s.key}
-              aria-current={active ? "step" : undefined}
-              className={cn("flex items-center", i < STEPS.length - 1 && "flex-1")}
-            >
-              <span className="flex items-center gap-2">
-                <span
-                  className={cn(
-                    "flex size-7 shrink-0 items-center justify-center rounded-full border text-xs font-semibold",
-                    "transition-all duration-500",
-                    done &&
-                      "border-transparent bg-brand text-white shadow-[0_6px_16px_-6px_oklch(0.45_0.14_240/0.8)]",
-                    active &&
-                      "border-primary bg-white text-primary shadow-[0_0_0_4px_oklch(0.64_0.13_200/0.2)]",
-                    !done && !active && "bg-white/60 text-muted-foreground",
-                  )}
-                >
-                  {done ? <Check className="size-4" aria-hidden /> : i + 1}
-                </span>
-                <span
-                  className={cn(
-                    "text-sm font-medium",
-                    !active && !done && "text-muted-foreground",
-                    !active && "hidden sm:inline",
-                  )}
-                >
-                  {s.label}
-                  <span className="sr-only">
-                    {done ? " (done)" : active ? " (current step)" : ""}
-                  </span>
-                </span>
-              </span>
-              {i < STEPS.length - 1 && (
-                <span
-                  aria-hidden
-                  className="mx-3 h-0.5 flex-1 overflow-hidden rounded-full bg-border"
-                >
-                  <span
-                    className="block h-full rounded-full bg-gradient-to-r from-[oklch(0.7_0.14_192)] to-[oklch(0.55_0.17_265)] transition-[width] duration-700 ease-out"
-                    style={{ width: done ? "100%" : "0%" }}
-                  />
-                </span>
-              )}
-            </li>
-          );
-        })}
-      </ol>
-    </nav>
-  );
 }
 
 function ReviewStep({ values }: { values: DemographicsFormInput }) {
