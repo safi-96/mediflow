@@ -1,0 +1,1291 @@
+import { z } from "zod";
+import {
+  AllergyCreateSchema,
+  AppointmentCreateSchema,
+  ClinicalNoteCreateSchema,
+  DiagnosisCreateSchema,
+  DocumentUploadSchema,
+  EncounterCreateSchema,
+  FacilityCreateSchema,
+  InsurancePolicyCreateSchema,
+  MedicationCreateSchema,
+  PatientCreateSchema,
+  PatientUpdateSchema,
+  ProviderUpdateSchema,
+  RegisterSchema,
+  SLOT_BLOCKING_STATUSES,
+  SYSTEMS,
+  UserCreateSchema,
+  VitalCreateSchema,
+} from "@/types";
+import type {
+  Appointment,
+  AppointmentStatus,
+  EligibilityCheck,
+  EligibilityResponse,
+  Notification,
+  NotificationType,
+  Patient,
+  User,
+} from "@/types";
+import {
+  actorFromSession,
+  changedFields,
+  recordAudit,
+  type Actor,
+  type AuditInput,
+} from "@/lib/mock/audit";
+import type { Db } from "@/lib/mock/db";
+import { newId } from "@/lib/mock/ids";
+import { mockStore, type MockStore } from "@/lib/mock/store";
+import { ApiError } from "./errors";
+import type { ApiClient, ClinicalListApi, Page } from "./types";
+
+export interface MockApiOptions {
+  store?: MockStore;
+  /** Artificial network latency so loading states are real. Use 0 in tests. */
+  latencyMs?: number;
+  /** Extra delay for the simulated payer call (the demo wants ~1-2s). */
+  eligibilityDelayMs?: number;
+  now?: () => Date;
+}
+
+// ---------------------------------------------------------------- generic helpers
+function parse<S extends z.ZodType>(schema: S, input: unknown): z.output<S> {
+  const r = schema.safeParse(input);
+  if (!r.success) {
+    const msg = r.error.issues
+      .map((i) => `${i.path.join(".") || "input"}: ${i.message}`)
+      .join("; ");
+    throw new ApiError("validation", msg, r.error.issues);
+  }
+  return r.data;
+}
+
+/**
+ * Zod 4 applies `.default()` even inside `.partial()`, so a parsed partial would silently reset
+ * untouched fields. For updates, only keep keys the caller actually sent.
+ */
+function onlyProvided<T extends object>(parsed: T, raw: object): Partial<T> {
+  const out: Partial<T> = {};
+  for (const key of Object.keys(raw) as (keyof T)[]) {
+    if ((raw as Record<string, unknown>)[key as string] !== undefined && key in parsed)
+      out[key] = parsed[key];
+  }
+  return out;
+}
+
+function must<T extends { id: string }>(list: T[], id: string, label: string): T {
+  const found = list.find((x) => x.id === id);
+  if (!found) throw new ApiError("not_found", `${label} not found`);
+  return found;
+}
+
+function paginate<T>(items: T[], page = 1, pageSize = 20): Page<T> {
+  const start = (page - 1) * pageSize;
+  return { items: items.slice(start, start + pageSize), total: items.length, page, pageSize };
+}
+
+const fullName = (p: Patient) => `${p.name.given.join(" ")} ${p.name.family}`;
+const contains = (haystack: string, needle: string) =>
+  haystack.toLowerCase().includes(needle.toLowerCase());
+
+const APPOINTMENT_TRANSITIONS: Record<AppointmentStatus, AppointmentStatus[]> = {
+  requested: ["booked", "cancelled"],
+  booked: ["checked_in", "cancelled", "no_show", "completed"],
+  checked_in: ["completed", "cancelled"],
+  completed: [],
+  cancelled: [],
+  no_show: [],
+};
+
+/** SIMULATED payer rules: last digit of the member id decides the outcome. */
+export function simulateEligibility(memberId: string): EligibilityResponse {
+  const digit = Number(memberId.replace(/\D/g, "").slice(-1));
+  if (digit <= 6) {
+    return {
+      status: "active",
+      planName: "Simulated Standard Plan",
+      copayUsd: 20 + digit * 5,
+      deductibleUsd: 1500,
+      deductibleMetUsd: digit * 150,
+      coinsurancePct: 20,
+      message: "Simulated payer response: coverage active",
+    };
+  }
+  if (digit <= 8)
+    return { status: "inactive", message: "Simulated payer response: coverage terminated" };
+  return { status: "unknown", message: "Simulated payer response: member not found" };
+}
+
+// ---------------------------------------------------------------- the mock api
+export function createMockApi(opts: MockApiOptions = {}): ApiClient {
+  const store = opts.store ?? mockStore;
+  const latency = opts.latencyMs ?? 150;
+  const eligibilityDelay = opts.eligibilityDelayMs ?? 1200;
+  const now = opts.now ?? (() => new Date());
+
+  const wait = (ms: number) =>
+    ms > 0 ? new Promise<void>((r) => setTimeout(r, ms)) : Promise.resolve();
+  async function run<T>(fn: () => T, extraDelay = 0): Promise<T> {
+    await wait(latency + extraDelay);
+    return fn();
+  }
+
+  const requireActor = (db: Db): Actor => {
+    const a = actorFromSession(db);
+    if (!a || !a.id) throw new ApiError("unauthorized", "You must be logged in");
+    return a;
+  };
+  const audit = (db: Db, input: AuditInput) => recordAudit(db, actorFromSession(db), input, now());
+  const stamp = () => now().toISOString();
+
+  function notify(
+    db: Db,
+    userId: string | undefined,
+    type: NotificationType,
+    title: string,
+    message: string,
+    link?: string,
+  ) {
+    if (!userId) return;
+    const n: Notification = {
+      id: newId("ntf"),
+      userId,
+      type,
+      title,
+      message,
+      read: false,
+      ...(link ? { link } : {}),
+      createdAt: stamp(),
+    };
+    db.notifications.push(n);
+  }
+
+  function hasConflict(db: Db, providerId: string, start: string, end: string, ignoreId?: string) {
+    const s = Date.parse(start);
+    const e = Date.parse(end);
+    return db.appointments.some(
+      (a) =>
+        a.providerId === providerId &&
+        a.id !== ignoreId &&
+        SLOT_BLOCKING_STATUSES.includes(a.status) &&
+        Date.parse(a.start) < e &&
+        Date.parse(a.end) > s,
+    );
+  }
+
+  function notifyAppointment(
+    db: Db,
+    appt: Appointment,
+    type: NotificationType,
+    title: string,
+    message: string,
+  ) {
+    const patient = db.patients.find((p) => p.id === appt.patientId);
+    const provider = db.providers.find((p) => p.id === appt.providerId);
+    notify(db, patient?.userId, type, title, message, "/portal/appointments");
+    notify(db, provider?.userId, type, title, message, "/provider/appointments");
+  }
+
+  // ---- generic factory for diagnoses / medications / allergies
+  type ListKey = "diagnoses" | "medications" | "allergies";
+  type Row = {
+    id: string;
+    patientId: string;
+    status: string;
+    recordedBy: string;
+    createdAt: string;
+    updatedAt: string;
+  };
+  function clinicalList<T, C, S extends string>(
+    key: ListKey,
+    label: string,
+    action: string,
+    schema: z.ZodObject,
+  ): ClinicalListApi<T, C, S> {
+    const rows = (db: Db) => db[key] as unknown as Row[];
+    return {
+      list: (patientId) =>
+        run(() =>
+          store.query(
+            (db) => rows(db as Db).filter((r) => r.patientId === patientId) as unknown as T[],
+          ),
+        ),
+      create: (input) =>
+        run(() =>
+          store.transact((db) => {
+            const actor = requireActor(db);
+            const data = parse(schema, input) as Record<string, unknown>;
+            must(db.patients, data.patientId as string, "Patient");
+            const row = {
+              ...data,
+              id: newId(action),
+              recordedBy: actor.id!,
+              createdAt: stamp(),
+              updatedAt: stamp(),
+            } as unknown as Row;
+            rows(db).push(row);
+            audit(db, {
+              action: `${action}.created`,
+              entityType: label,
+              entityId: row.id,
+              summary: `${label} added`,
+            });
+            return row as unknown as T;
+          }),
+        ),
+      update: (id, patch) =>
+        run(() =>
+          store.transact((db) => {
+            requireActor(db);
+            const row = must(rows(db), id, label);
+            const before = { ...row };
+            const parsed = onlyProvided(parse(schema.partial(), patch) as object, patch as object);
+            Object.assign(row, parsed, { updatedAt: stamp() });
+            const diff = changedFields(before, row);
+            audit(db, {
+              action: `${action}.updated`,
+              entityType: label,
+              entityId: id,
+              summary: `${label} updated`,
+              ...(diff ?? {}),
+            });
+            return row as unknown as T;
+          }),
+        ),
+      setStatus: (id, status) =>
+        run(() =>
+          store.transact((db) => {
+            requireActor(db);
+            const row = must(rows(db), id, label);
+            const prev = row.status;
+            row.status = status;
+            row.updatedAt = stamp();
+            audit(db, {
+              action: `${action}.status_changed`,
+              entityType: label,
+              entityId: id,
+              summary: `${label} marked ${status}`,
+              before: { status: prev },
+              after: { status },
+            });
+            return row as unknown as T;
+          }),
+        ),
+    };
+  }
+
+  // ================================================================= API
+  const api: ApiClient = {
+    // -------------------------------------------------------------- auth
+    auth: {
+      async login({ email, password }) {
+        // Demo only: any non-empty password is accepted for seeded users.
+        const outcome = await run(() =>
+          store.transact((db) => {
+            const u = db.users.find((x) => x.email.toLowerCase() === email.trim().toLowerCase());
+            if (!u || u.status !== "active" || !password) {
+              recordAudit(
+                db,
+                null,
+                {
+                  action: "auth.login_failed",
+                  entityType: "user",
+                  entityId: u?.id ?? "-",
+                  summary: `Failed login for ${email}`,
+                },
+                now(),
+              );
+              return { ok: false as const };
+            }
+            u.lastLoginAt = stamp();
+            db.session = { userId: u.id };
+            audit(db, {
+              action: "auth.login",
+              entityType: "user",
+              entityId: u.id,
+              summary: `${u.role} logged in`,
+            });
+            return { ok: true as const, user: u };
+          }),
+        );
+        if (!outcome.ok) throw new ApiError("unauthorized", "Invalid email or password");
+        return outcome.user;
+      },
+
+      register: (input) =>
+        run(() =>
+          store.transact((db) => {
+            const data = parse(RegisterSchema, input);
+            const email = data.email.toLowerCase();
+            if (db.users.some((u) => u.email.toLowerCase() === email))
+              throw new ApiError("conflict", "An account with this email already exists");
+            const ts = stamp();
+            const patientId = newId("pat");
+            const userId = newId("usr");
+            const patient: Patient = {
+              id: patientId,
+              userId,
+              identifier: [
+                { system: SYSTEMS.mrn, value: `MRN-${1000 + db.patients.length + 1}`, type: "MR" },
+              ],
+              name: { given: [data.givenName], family: data.familyName },
+              gender: "unknown",
+              telecom: [{ system: "email", value: email, use: "home" }],
+              status: "active",
+              demographicsComplete: false,
+              createdAt: ts,
+              updatedAt: ts,
+            };
+            const user: User = {
+              id: userId,
+              email,
+              displayName: `${data.givenName} ${data.familyName}`,
+              role: "patient",
+              status: "active",
+              patientId,
+              lastLoginAt: ts,
+              createdAt: ts,
+              updatedAt: ts,
+            };
+            db.patients.push(patient);
+            db.users.push(user);
+            db.session = { userId };
+            audit(db, {
+              action: "auth.registered",
+              entityType: "user",
+              entityId: userId,
+              summary: "Patient account created",
+            });
+            audit(db, {
+              action: "patient.created",
+              entityType: "patient",
+              entityId: patientId,
+              summary: "Patient record created (self-registration)",
+            });
+            return user;
+          }),
+        ),
+
+      logout: () =>
+        run(() =>
+          store.transact((db) => {
+            const a = actorFromSession(db);
+            if (a)
+              audit(db, {
+                action: "auth.logout",
+                entityType: "user",
+                entityId: a.id!,
+                summary: `${a.role} logged out`,
+              });
+            db.session = null;
+          }),
+        ),
+
+      me: () =>
+        run(() =>
+          store.query((db) =>
+            db.session ? (db.users.find((u) => u.id === db.session!.userId) ?? null) : null,
+          ),
+        ),
+    },
+
+    // -------------------------------------------------------------- patients
+    patients: {
+      list: (q = {}) =>
+        run(() =>
+          store.query((db) => {
+            const needle = q.search?.trim();
+            const items = db.patients
+              .filter((p) => !q.status || p.status === q.status)
+              .filter((p) => {
+                if (!needle) return true;
+                const hay = [
+                  fullName(p),
+                  p.birthDate ?? "",
+                  ...p.telecom.map((t) => t.value),
+                  ...p.identifier.map((i) => i.value),
+                ].join(" ");
+                return contains(hay, needle);
+              })
+              .sort(
+                (a, b) =>
+                  a.name.family.localeCompare(b.name.family) ||
+                  a.name.given[0].localeCompare(b.name.given[0]),
+              );
+            return paginate(items, q.page, q.pageSize);
+          }),
+        ),
+
+      get: (id) =>
+        run(() =>
+          store.transact((db) => {
+            const p = must(db.patients, id, "Patient");
+            if (actorFromSession(db))
+              audit(db, {
+                action: "patient.viewed",
+                entityType: "patient",
+                entityId: id,
+                summary: "Patient record viewed",
+              });
+            return p;
+          }),
+        ),
+
+      create: (input) =>
+        run(() =>
+          store.transact((db) => {
+            requireActor(db);
+            const data = parse(PatientCreateSchema, input);
+            const ts = stamp();
+            const p: Patient = {
+              ...data,
+              id: newId("pat"),
+              identifier: [
+                { system: SYSTEMS.mrn, value: `MRN-${1000 + db.patients.length + 1}`, type: "MR" },
+              ],
+              createdAt: ts,
+              updatedAt: ts,
+            };
+            db.patients.push(p);
+            audit(db, {
+              action: "patient.created",
+              entityType: "patient",
+              entityId: p.id,
+              summary: "Patient registered",
+            });
+            return p;
+          }),
+        ),
+
+      update: (id, patch) =>
+        run(() =>
+          store.transact((db) => {
+            requireActor(db);
+            const p = must(db.patients, id, "Patient");
+            const before = structuredClone(p);
+            Object.assign(p, onlyProvided(parse(PatientUpdateSchema, patch), patch), {
+              updatedAt: stamp(),
+            });
+            const diff = changedFields(before, p);
+            audit(db, {
+              action: "patient.updated",
+              entityType: "patient",
+              entityId: id,
+              summary: "Patient demographics updated",
+              ...(diff ?? {}),
+            });
+            return p;
+          }),
+        ),
+
+      setStatus: (id, status) =>
+        run(() =>
+          store.transact((db) => {
+            requireActor(db);
+            const p = must(db.patients, id, "Patient");
+            const prev = p.status;
+            p.status = status;
+            p.updatedAt = stamp();
+            audit(db, {
+              action: "patient.status_changed",
+              entityType: "patient",
+              entityId: id,
+              summary: `Patient status ${prev} -> ${status}`,
+              before: { status: prev },
+              after: { status },
+            });
+            return p;
+          }),
+        ),
+    },
+
+    // -------------------------------------------------------------- appointments
+    appointments: {
+      list: (f = {}) =>
+        run(() =>
+          store.query((db) => {
+            const statuses = f.status ? (Array.isArray(f.status) ? f.status : [f.status]) : null;
+            return db.appointments
+              .filter((a) => !f.patientId || a.patientId === f.patientId)
+              .filter((a) => !f.providerId || a.providerId === f.providerId)
+              .filter((a) => !f.facilityId || a.facilityId === f.facilityId)
+              .filter((a) => !statuses || statuses.includes(a.status))
+              .filter((a) => !f.from || a.start >= f.from)
+              .filter((a) => !f.to || a.start <= f.to)
+              .sort((a, b) => a.start.localeCompare(b.start));
+          }),
+        ),
+
+      get: (id) => run(() => store.query((db) => must(db.appointments, id, "Appointment"))),
+
+      getSlots: (providerId, date) =>
+        run(() =>
+          store.query((db) => {
+            const prov = must(db.providers, providerId, "Provider");
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(date))
+              throw new ApiError("validation", "date must be YYYY-MM-DD");
+            const [y, m, d] = date.split("-").map(Number);
+            const dow = new Date(y, m - 1, d).getDay();
+            const slots: { start: string; end: string; available: boolean }[] = [];
+            const toMin = (hhmm: string) => {
+              const [h, mm] = hhmm.split(":").map(Number);
+              return h * 60 + mm;
+            };
+            if (!prov.active) return slots;
+            const dur = prov.appointmentDurationMin;
+            for (const w of prov.weeklyAvailability.filter((x) => x.dayOfWeek === dow)) {
+              for (let t = toMin(w.start); t + dur <= toMin(w.end); t += dur) {
+                const start = new Date(y, m - 1, d, Math.floor(t / 60), t % 60).toISOString();
+                const end = new Date(
+                  y,
+                  m - 1,
+                  d,
+                  Math.floor((t + dur) / 60),
+                  (t + dur) % 60,
+                ).toISOString();
+                slots.push({
+                  start,
+                  end,
+                  available:
+                    Date.parse(start) > now().getTime() &&
+                    !hasConflict(db as Db, providerId, start, end),
+                });
+              }
+            }
+            return slots.sort((a, b) => a.start.localeCompare(b.start));
+          }),
+        ),
+
+      create: (input) =>
+        run(() =>
+          store.transact((db) => {
+            const actor = requireActor(db);
+            const data = parse(AppointmentCreateSchema, input);
+            const patient = must(db.patients, data.patientId, "Patient");
+            must(db.providers, data.providerId, "Provider");
+            must(db.facilities, data.facilityId, "Facility");
+            if (Date.parse(data.end) <= Date.parse(data.start))
+              throw new ApiError("validation", "end must be after start");
+            if (hasConflict(db, data.providerId, data.start, data.end))
+              throw new ApiError("conflict", "That time slot is no longer available");
+            const ts = stamp();
+            const appt: Appointment = {
+              ...data,
+              id: newId("apt"),
+              createdBy: actor.id!,
+              createdAt: ts,
+              updatedAt: ts,
+            };
+            db.appointments.push(appt);
+            audit(db, {
+              action: "appointment.created",
+              entityType: "appointment",
+              entityId: appt.id,
+              summary: `Appointment ${appt.status} for ${fullName(patient)}`,
+              after: { start: appt.start, providerId: appt.providerId },
+            });
+            notifyAppointment(
+              db,
+              appt,
+              "appointment_booked",
+              "Appointment booked",
+              `${fullName(patient)} has an appointment on ${new Date(appt.start).toLocaleString()}.`,
+            );
+            return appt;
+          }),
+        ),
+
+      reschedule: (id, { start, end }) =>
+        run(() =>
+          store.transact((db) => {
+            requireActor(db);
+            const appt = must(db.appointments, id, "Appointment");
+            if (APPOINTMENT_TRANSITIONS[appt.status].length === 0)
+              throw new ApiError("conflict", `A ${appt.status} appointment cannot be rescheduled`);
+            if (Date.parse(end) <= Date.parse(start))
+              throw new ApiError("validation", "end must be after start");
+            if (hasConflict(db, appt.providerId, start, end, id))
+              throw new ApiError("conflict", "That time slot is no longer available");
+            const before = { start: appt.start, end: appt.end, status: appt.status };
+            appt.start = start;
+            appt.end = end;
+            if (appt.status === "requested") appt.status = "booked";
+            appt.updatedAt = stamp();
+            audit(db, {
+              action: "appointment.rescheduled",
+              entityType: "appointment",
+              entityId: id,
+              summary: "Appointment rescheduled",
+              before,
+              after: { start, end, status: appt.status },
+            });
+            const patient = db.patients.find((p) => p.id === appt.patientId);
+            notifyAppointment(
+              db,
+              appt,
+              "appointment_rescheduled",
+              "Appointment rescheduled",
+              `${patient ? fullName(patient) : "Patient"} moved to ${new Date(start).toLocaleString()}.`,
+            );
+            return appt;
+          }),
+        ),
+
+      setStatus: (id, status, reason) =>
+        run(() =>
+          store.transact((db) => {
+            requireActor(db);
+            const appt = must(db.appointments, id, "Appointment");
+            if (!APPOINTMENT_TRANSITIONS[appt.status].includes(status))
+              throw new ApiError(
+                "conflict",
+                `Cannot change appointment from ${appt.status} to ${status}`,
+              );
+            const prev = appt.status;
+            appt.status = status;
+            if (status === "cancelled" && reason) appt.cancelReason = reason;
+            appt.updatedAt = stamp();
+            audit(db, {
+              action:
+                status === "cancelled" ? "appointment.cancelled" : "appointment.status_changed",
+              entityType: "appointment",
+              entityId: id,
+              summary: `Appointment ${prev} -> ${status}`,
+              before: { status: prev },
+              after: { status, ...(reason ? { reason } : {}) },
+            });
+            if (status === "cancelled") {
+              const patient = db.patients.find((p) => p.id === appt.patientId);
+              notifyAppointment(
+                db,
+                appt,
+                "appointment_cancelled",
+                "Appointment cancelled",
+                `${patient ? fullName(patient) : "Patient"}'s appointment was cancelled.`,
+              );
+            }
+            return appt;
+          }),
+        ),
+    },
+
+    // -------------------------------------------------------------- documents
+    documents: {
+      list: (patientId) =>
+        run(() =>
+          store.query((db) =>
+            db.documents.filter((d) => d.patientId === patientId && !d.deletedAt),
+          ),
+        ),
+
+      get: (id) =>
+        run(() =>
+          store.transact((db) => {
+            const d = must(db.documents, id, "Document");
+            if (d.deletedAt) throw new ApiError("not_found", "Document not found");
+            if (actorFromSession(db))
+              audit(db, {
+                action: "document.viewed",
+                entityType: "patient_document",
+                entityId: id,
+                summary: `Document viewed (${d.type})`,
+              });
+            return d;
+          }),
+        ),
+
+      async upload(input) {
+        const data = parse(DocumentUploadSchema, input);
+        const doc = await run(() =>
+          store.transact((db) => {
+            const actor = requireActor(db);
+            must(db.patients, data.patientId, "Patient");
+            const { dataUrl, ...meta } = data;
+            void dataUrl;
+            const id = newId("doc");
+            const d = {
+              ...meta,
+              id,
+              storageKey: `blob_${id}`,
+              status: "uploaded" as const,
+              uploadedBy: actor.id!,
+              uploadedAt: stamp(),
+            };
+            db.documents.push(d);
+            audit(db, {
+              action: "document.uploaded",
+              entityType: "patient_document",
+              entityId: id,
+              summary: `Document uploaded (${d.type}, ${d.fileName})`,
+            });
+            return d;
+          }),
+        );
+        store.setBlob(doc.storageKey, data.dataUrl);
+        return doc;
+      },
+
+      async download(id) {
+        const doc = await run(() =>
+          store.transact((db) => {
+            const d = must(db.documents, id, "Document");
+            if (d.deletedAt) throw new ApiError("not_found", "Document not found");
+            audit(db, {
+              action: "document.downloaded",
+              entityType: "patient_document",
+              entityId: id,
+              summary: `Document downloaded (${d.fileName})`,
+            });
+            return d;
+          }),
+        );
+        const dataUrl = store.getBlob(doc.storageKey);
+        if (!dataUrl)
+          throw new ApiError("not_found", "File content is no longer available in this browser");
+        return { fileName: doc.fileName, mimeType: doc.mimeType, dataUrl };
+      },
+
+      remove: (id) =>
+        run(() =>
+          store.transact((db) => {
+            requireActor(db);
+            const d = must(db.documents, id, "Document");
+            d.deletedAt = stamp(); // soft delete
+            audit(db, {
+              action: "document.deleted",
+              entityType: "patient_document",
+              entityId: id,
+              summary: `Document deleted (${d.fileName})`,
+            });
+          }),
+        ),
+    },
+
+    // -------------------------------------------------------------- encounters
+    encounters: {
+      list: (f = {}) =>
+        run(() =>
+          store.query((db) =>
+            db.encounters
+              .filter((e) => !f.patientId || e.patientId === f.patientId)
+              .filter((e) => !f.providerId || e.providerId === f.providerId)
+              .filter((e) => !f.status || e.status === f.status)
+              .sort((a, b) => b.start.localeCompare(a.start)),
+          ),
+        ),
+      get: (id) => run(() => store.query((db) => must(db.encounters, id, "Encounter"))),
+      create: (input) =>
+        run(() =>
+          store.transact((db) => {
+            requireActor(db);
+            const data = parse(EncounterCreateSchema, input);
+            must(db.patients, data.patientId, "Patient");
+            must(db.providers, data.providerId, "Provider");
+            const ts = stamp();
+            const e = { ...data, id: newId("enc"), createdAt: ts, updatedAt: ts };
+            db.encounters.push(e);
+            audit(db, {
+              action: "encounter.created",
+              entityType: "encounter",
+              entityId: e.id,
+              summary: "Encounter started",
+            });
+            return e;
+          }),
+        ),
+      finish: (id) =>
+        run(() =>
+          store.transact((db) => {
+            requireActor(db);
+            const e = must(db.encounters, id, "Encounter");
+            if (e.status === "finished")
+              throw new ApiError("conflict", "Encounter is already finished");
+            e.status = "finished";
+            e.end = stamp();
+            e.updatedAt = e.end;
+            const appt = e.appointmentId
+              ? db.appointments.find((a) => a.id === e.appointmentId)
+              : undefined;
+            if (appt && APPOINTMENT_TRANSITIONS[appt.status].includes("completed")) {
+              appt.status = "completed";
+              appt.updatedAt = e.end;
+            }
+            audit(db, {
+              action: "encounter.finished",
+              entityType: "encounter",
+              entityId: id,
+              summary: "Encounter finished",
+            });
+            return e;
+          }),
+        ),
+    },
+
+    // -------------------------------------------------------------- clinical notes
+    notes: {
+      listByEncounter: (encounterId) =>
+        run(() =>
+          store.query((db) =>
+            db.notes
+              .filter((n) => n.encounterId === encounterId)
+              .sort((a, b) => a.version - b.version),
+          ),
+        ),
+      listByPatient: (patientId) =>
+        run(() =>
+          store.query((db) =>
+            db.notes
+              .filter((n) => n.patientId === patientId)
+              .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+          ),
+        ),
+      get: (id) =>
+        run(() =>
+          store.transact((db) => {
+            const n = must(db.notes, id, "Note");
+            if (actorFromSession(db))
+              audit(db, {
+                action: "note.viewed",
+                entityType: "clinical_note",
+                entityId: id,
+                summary: `Clinical note viewed (${n.status})`,
+              });
+            return n;
+          }),
+        ),
+      create: (input) =>
+        run(() =>
+          store.transact((db) => {
+            const actor = requireActor(db);
+            const data = parse(ClinicalNoteCreateSchema, input);
+            if (data.status === "approved")
+              throw new ApiError(
+                "validation",
+                "A note cannot be created as approved; a provider must approve it",
+              );
+            must(db.encounters, data.encounterId, "Encounter");
+            must(db.patients, data.patientId, "Patient");
+            const ts = stamp();
+            const note = {
+              ...data,
+              id: newId("note"),
+              authorId: actor.id!,
+              version: 1,
+              ...(data.aiGenerated
+                ? {
+                    aiOriginal: {
+                      subjective: data.subjective,
+                      objective: data.objective,
+                      assessment: data.assessment,
+                      plan: data.plan,
+                    },
+                  }
+                : {}),
+              createdAt: ts,
+              updatedAt: ts,
+            };
+            db.notes.push(note);
+            audit(db, {
+              action: data.aiGenerated ? "ai.draft.saved" : "note.created",
+              entityType: "clinical_note",
+              entityId: note.id,
+              summary: `Clinical note created (${note.status})`,
+            });
+            return note;
+          }),
+        ),
+      update: (id, patch) =>
+        run(() =>
+          store.transact((db) => {
+            requireActor(db);
+            const n = must(db.notes, id, "Note");
+            if (n.status === "approved")
+              throw new ApiError(
+                "conflict",
+                "Approved notes are read-only. Create an amendment instead.",
+              );
+            const before = structuredClone(n);
+            Object.assign(n, onlyProvided(patch, patch), { updatedAt: stamp() });
+            const diff = changedFields(before, n);
+            if (!diff) return n;
+            n.status = "provider_edited";
+            audit(db, {
+              action: "note.edited",
+              entityType: "clinical_note",
+              entityId: id,
+              summary: "Clinical note edited",
+              ...diff,
+            });
+            return n;
+          }),
+        ),
+      approve: (id) =>
+        run(() =>
+          store.transact((db) => {
+            const actor = requireActor(db);
+            if (actor.role !== "provider")
+              throw new ApiError("forbidden", "Only a provider can approve a clinical note");
+            const n = must(db.notes, id, "Note");
+            if (n.status === "approved") throw new ApiError("conflict", "Note is already approved");
+            const prev = n.status;
+            n.status = "approved";
+            n.approvedBy = actor.id!;
+            n.approvedAt = stamp();
+            n.updatedAt = n.approvedAt;
+            audit(db, {
+              action: "note.approved",
+              entityType: "clinical_note",
+              entityId: id,
+              summary: "Clinical note approved and signed",
+              before: { status: prev },
+              after: { status: "approved" },
+            });
+            return n;
+          }),
+        ),
+    },
+
+    // -------------------------------------------------------------- clinical lists
+    clinical: {
+      diagnoses: clinicalList("diagnoses", "diagnosis", "dx", DiagnosisCreateSchema),
+      medications: clinicalList("medications", "medication", "med", MedicationCreateSchema),
+      allergies: clinicalList("allergies", "allergy", "alg", AllergyCreateSchema),
+      vitals: {
+        list: (patientId) =>
+          run(() =>
+            store.query((db) =>
+              db.vitals
+                .filter((v) => v.patientId === patientId)
+                .sort((a, b) => b.recordedAt.localeCompare(a.recordedAt)),
+            ),
+          ),
+        create: (input) =>
+          run(() =>
+            store.transact((db) => {
+              const actor = requireActor(db);
+              const data = parse(VitalCreateSchema, input);
+              must(db.patients, data.patientId, "Patient");
+              const v = { ...data, id: newId("vit"), recordedBy: actor.id! };
+              db.vitals.push(v);
+              audit(db, {
+                action: "vital.created",
+                entityType: "vital",
+                entityId: v.id,
+                summary: `Vital recorded (${v.coding.display})`,
+              });
+              return v;
+            }),
+          ),
+      },
+    },
+
+    // -------------------------------------------------------------- insurance + eligibility
+    insurance: {
+      list: (patientId) =>
+        run(() =>
+          store.query((db) =>
+            db.insurancePolicies
+              .filter((p) => p.patientId === patientId)
+              .sort((a, b) => a.priority.localeCompare(b.priority)),
+          ),
+        ),
+      get: (id) => run(() => store.query((db) => must(db.insurancePolicies, id, "Policy"))),
+      create: (input) =>
+        run(() =>
+          store.transact((db) => {
+            requireActor(db);
+            const data = parse(InsurancePolicyCreateSchema, input);
+            must(db.patients, data.patientId, "Patient");
+            const ts = stamp();
+            const p = {
+              ...data,
+              id: newId("pol"),
+              coverageStatus: "unknown" as const,
+              createdAt: ts,
+              updatedAt: ts,
+            };
+            db.insurancePolicies.push(p);
+            audit(db, {
+              action: "insurance.created",
+              entityType: "insurance_policy",
+              entityId: p.id,
+              summary: `Insurance policy added (${p.payerName})`,
+            });
+            return p;
+          }),
+        ),
+      update: (id, patch) =>
+        run(() =>
+          store.transact((db) => {
+            requireActor(db);
+            const p = must(db.insurancePolicies, id, "Policy");
+            const before = structuredClone(p);
+            Object.assign(
+              p,
+              onlyProvided(parse(InsurancePolicyCreateSchema.partial(), patch), patch),
+              { updatedAt: stamp() },
+            );
+            const diff = changedFields(before, p);
+            audit(db, {
+              action: "insurance.updated",
+              entityType: "insurance_policy",
+              entityId: id,
+              summary: "Insurance policy updated",
+              ...(diff ?? {}),
+            });
+            return p;
+          }),
+        ),
+    },
+
+    eligibility: {
+      check: (policyId) =>
+        run(
+          () =>
+            store.transact((db) => {
+              const actor = requireActor(db);
+              const policy = must(db.insurancePolicies, policyId, "Policy");
+              const response = simulateEligibility(policy.memberId);
+              const requestedAt = stamp();
+              const check: EligibilityCheck = {
+                id: newId("elg"),
+                policyId,
+                patientId: policy.patientId,
+                requestedBy: actor.id!,
+                requestedAt,
+                serviceDate: requestedAt.slice(0, 10),
+                status: response.status,
+                response,
+                latencyMs: eligibilityDelay + latency,
+                simulated: true,
+              };
+              db.eligibilityChecks.push(check);
+              policy.coverageStatus = response.status;
+              policy.updatedAt = requestedAt;
+              audit(db, {
+                action: "eligibility.checked",
+                entityType: "eligibility_check",
+                entityId: check.id,
+                summary: `Eligibility check (simulated): ${response.status}`,
+              });
+              return check;
+            }),
+          eligibilityDelay,
+        ),
+      history: (f = {}) =>
+        run(() =>
+          store.query((db) =>
+            db.eligibilityChecks
+              .filter((c) => !f.policyId || c.policyId === f.policyId)
+              .filter((c) => !f.patientId || c.patientId === f.patientId)
+              .sort((a, b) => b.requestedAt.localeCompare(a.requestedAt)),
+          ),
+        ),
+    },
+
+    // -------------------------------------------------------------- audit
+    audit: {
+      list: (q = {}) =>
+        run(() =>
+          store.query((db) => {
+            const items = db.auditLogs
+              .filter((l) => !q.userId || l.userId === q.userId)
+              .filter((l) => !q.role || l.role === q.role)
+              .filter(
+                (l) => !q.action || l.action === q.action || l.action.startsWith(`${q.action}.`),
+              )
+              .filter((l) => !q.entityType || l.entityType === q.entityType)
+              .filter((l) => !q.entityId || l.entityId === q.entityId)
+              .filter((l) => !q.from || l.timestamp >= q.from)
+              .filter((l) => !q.to || l.timestamp <= q.to)
+              .filter(
+                (l) =>
+                  !q.search ||
+                  contains(`${l.userName} ${l.action} ${l.summary} ${l.entityId}`, q.search),
+              )
+              .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+            return paginate(items, q.page, q.pageSize);
+          }),
+        ),
+    },
+
+    // -------------------------------------------------------------- notifications
+    notifications: {
+      list: () =>
+        run(() =>
+          store.query((db) =>
+            db.session
+              ? db.notifications
+                  .filter((n) => n.userId === db.session!.userId)
+                  .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+              : [],
+          ),
+        ),
+      markRead: (id) =>
+        run(() =>
+          store.transact((db) => {
+            const actor = requireActor(db);
+            const n = must(db.notifications, id, "Notification");
+            if (n.userId !== actor.id) throw new ApiError("forbidden", "Not your notification");
+            n.read = true;
+            audit(db, {
+              action: "notification.read",
+              entityType: "notification",
+              entityId: id,
+              summary: "Notification marked read",
+            });
+            return n;
+          }),
+        ),
+      markAllRead: () =>
+        run(() =>
+          store.transact((db) => {
+            const actor = requireActor(db);
+            const mine = db.notifications.filter((n) => n.userId === actor.id && !n.read);
+            mine.forEach((n) => (n.read = true));
+            if (mine.length)
+              audit(db, {
+                action: "notification.read_all",
+                entityType: "notification",
+                entityId: "-",
+                summary: `${mine.length} notifications marked read`,
+              });
+          }),
+        ),
+    },
+
+    // -------------------------------------------------------------- users
+    users: {
+      list: (q = {}) =>
+        run(() =>
+          store.query((db) =>
+            db.users
+              .filter((u) => !q.role || u.role === q.role)
+              .filter((u) => !q.status || u.status === q.status)
+              .filter((u) => !q.search || contains(`${u.displayName} ${u.email}`, q.search))
+              .sort((a, b) => a.displayName.localeCompare(b.displayName)),
+          ),
+        ),
+      create: (input) =>
+        run(() =>
+          store.transact((db) => {
+            requireActor(db);
+            const data = parse(UserCreateSchema, input);
+            if (db.users.some((u) => u.email.toLowerCase() === data.email.toLowerCase()))
+              throw new ApiError("conflict", "Email already in use");
+            const ts = stamp();
+            const u: User = { ...data, id: newId("usr"), createdAt: ts, updatedAt: ts };
+            db.users.push(u);
+            audit(db, {
+              action: "user.created",
+              entityType: "user",
+              entityId: u.id,
+              summary: `User created (${u.role})`,
+            });
+            return u;
+          }),
+        ),
+      update: (id, patch) =>
+        run(() =>
+          store.transact((db) => {
+            requireActor(db);
+            const u = must(db.users, id, "User");
+            const before = structuredClone(u);
+            Object.assign(u, onlyProvided(patch, patch), { updatedAt: stamp() });
+            const diff = changedFields(before, u);
+            audit(db, {
+              action: "user.updated",
+              entityType: "user",
+              entityId: id,
+              summary: "User updated",
+              ...(diff ?? {}),
+            });
+            return u;
+          }),
+        ),
+      setStatus: (id, status) =>
+        run(() =>
+          store.transact((db) => {
+            const actor = requireActor(db);
+            if (actor.id === id && status === "inactive")
+              throw new ApiError("conflict", "You cannot deactivate your own account");
+            const u = must(db.users, id, "User");
+            const prev = u.status;
+            u.status = status;
+            u.updatedAt = stamp();
+            audit(db, {
+              action: "user.status_changed",
+              entityType: "user",
+              entityId: id,
+              summary: `User ${prev} -> ${status}`,
+              before: { status: prev },
+              after: { status },
+            });
+            return u;
+          }),
+        ),
+    },
+
+    // -------------------------------------------------------------- providers & facilities
+    providers: {
+      list: () => run(() => store.query((db) => db.providers)),
+      get: (id) => run(() => store.query((db) => must(db.providers, id, "Provider"))),
+      update: (id, patch) =>
+        run(() =>
+          store.transact((db) => {
+            requireActor(db);
+            const p = must(db.providers, id, "Provider");
+            const before = structuredClone(p);
+            Object.assign(p, onlyProvided(parse(ProviderUpdateSchema, patch), patch), {
+              updatedAt: stamp(),
+            });
+            const diff = changedFields(before, p);
+            audit(db, {
+              action: "provider.updated",
+              entityType: "provider",
+              entityId: id,
+              summary: "Provider configuration updated",
+              ...(diff ?? {}),
+            });
+            return p;
+          }),
+        ),
+    },
+    facilities: {
+      list: () => run(() => store.query((db) => db.facilities)),
+      create: (input) =>
+        run(() =>
+          store.transact((db) => {
+            requireActor(db);
+            const data = parse(FacilityCreateSchema, input);
+            const ts = stamp();
+            const f = { ...data, id: newId("fac"), createdAt: ts, updatedAt: ts };
+            db.facilities.push(f);
+            audit(db, {
+              action: "facility.created",
+              entityType: "facility",
+              entityId: f.id,
+              summary: `Facility created (${f.name})`,
+            });
+            return f;
+          }),
+        ),
+    },
+
+    // -------------------------------------------------------------- ai (mock arrives in a later step)
+    ai: {
+      processDocument: () =>
+        Promise.reject(
+          new ApiError("not_implemented", "Mock AI extraction is built in a later step"),
+        ),
+      generateNoteDraft: () =>
+        Promise.reject(
+          new ApiError("not_implemented", "Mock AI note drafting is built in a later step"),
+        ),
+    },
+  };
+
+  return api;
+}

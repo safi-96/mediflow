@@ -1,0 +1,317 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { createMemoryStorage, createMockStore, type MockStore } from "@/lib/mock/store";
+import { buildSeed } from "@/lib/mock/seed";
+import { ApiError } from "./errors";
+import { createMockApi } from "./mockApi";
+import type { ApiClient } from "./types";
+
+const NOW = new Date(2026, 2, 4, 12, 0, 0); // Wed 4 Mar 2026, local
+
+let store: MockStore;
+let api: ApiClient;
+
+beforeEach(() => {
+  store = createMockStore({ storage: createMemoryStorage(), seed: () => buildSeed(NOW) });
+  api = createMockApi({ store, latencyMs: 0, eligibilityDelayMs: 0, now: () => NOW });
+});
+
+const auditCount = () => store.query((db) => db.auditLogs.length);
+const lastAudit = () => store.query((db) => db.auditLogs[db.auditLogs.length - 1]);
+const code = async (p: Promise<unknown>) =>
+  (await p.then(
+    () => null,
+    (e: unknown) => e,
+  )) as ApiError | null;
+
+describe("auth", () => {
+  it("logs in a seeded user and audits it", async () => {
+    const before = auditCount();
+    const u = await api.auth.login({ email: "reception@example.com", password: "demo1234" });
+    expect(u.role).toBe("receptionist");
+    expect((await api.auth.me())?.id).toBe(u.id);
+    expect(auditCount()).toBe(before + 1);
+    expect(lastAudit()).toMatchObject({ action: "auth.login", userId: u.id, role: "receptionist" });
+  });
+
+  it("rejects unknown users and audits the failure with the system actor", async () => {
+    const err = await code(api.auth.login({ email: "nobody@example.com", password: "x" }));
+    expect(err?.code).toBe("unauthorized");
+    expect(lastAudit()).toMatchObject({ action: "auth.login_failed", userId: null });
+    expect(await api.auth.me()).toBeNull();
+  });
+
+  it("registers a patient (user + patient + session) and audits both", async () => {
+    const u = await api.auth.register({
+      givenName: "New",
+      familyName: "Person",
+      email: "new.person@example.com",
+      password: "longenough1",
+    });
+    expect(u.role).toBe("patient");
+    expect(u.patientId).toBeTruthy();
+    const patient = await api.patients.get(u.patientId!);
+    expect(patient).toMatchObject({ status: "active", demographicsComplete: false });
+    const actions = store.query((db) => db.auditLogs.map((l) => l.action));
+    expect(actions).toContain("auth.registered");
+    expect(actions).toContain("patient.created");
+  });
+
+  it("validates registration and rejects duplicate emails", async () => {
+    expect(
+      (
+        await code(
+          api.auth.register({ givenName: "A", familyName: "B", email: "bad", password: "short" }),
+        )
+      )?.code,
+    ).toBe("validation");
+    expect(
+      (
+        await code(
+          api.auth.register({
+            givenName: "A",
+            familyName: "B",
+            email: "admin@example.com",
+            password: "longenough1",
+          }),
+        )
+      )?.code,
+    ).toBe("conflict");
+  });
+});
+
+describe("mutations require login and are audited", () => {
+  it("blocks writes when logged out", async () => {
+    expect((await code(api.patients.setStatus("pat_01", "inactive")))?.code).toBe("unauthorized");
+  });
+
+  it("every mutating call appends an audit entry with before/after", async () => {
+    await api.auth.login({ email: "reception@example.com", password: "demo1234" });
+    const n = auditCount();
+    await api.patients.update("pat_01", { preferredLanguage: "French" });
+    expect(auditCount()).toBe(n + 1);
+    expect(lastAudit()).toMatchObject({
+      action: "patient.updated",
+      entityId: "pat_01",
+      before: { preferredLanguage: "English" },
+      after: { preferredLanguage: "French" },
+    });
+    await api.patients.setStatus("pat_01", "inactive");
+    expect(lastAudit()).toMatchObject({
+      action: "patient.status_changed",
+      after: { status: "inactive" },
+    });
+  });
+
+  it("a failed mutation leaves no audit entry behind", async () => {
+    await api.auth.login({ email: "reception@example.com", password: "demo1234" });
+    const n = auditCount();
+    expect((await code(api.patients.setStatus("missing", "inactive")))?.code).toBe("not_found");
+    expect(auditCount()).toBe(n);
+  });
+
+  it("partial updates do not reset untouched fields", async () => {
+    await api.auth.login({ email: "reception@example.com", password: "demo1234" });
+    const p = await api.patients.update("pat_02", { preferredLanguage: "Hindi" });
+    expect(p.gender).toBe("female");
+    expect(p.demographicsComplete).toBe(true);
+  });
+
+  it("patient reads are audited as patient.viewed", async () => {
+    await api.auth.login({ email: "dr.chen@example.com", password: "demo1234" });
+    await api.patients.get("pat_01");
+    expect(lastAudit()).toMatchObject({
+      action: "patient.viewed",
+      entityId: "pat_01",
+      role: "provider",
+    });
+  });
+});
+
+describe("patients search", () => {
+  it("finds by name, phone and MRN, and filters by status", async () => {
+    expect((await api.patients.list({ search: "ellis" })).items.map((p) => p.id)).toEqual([
+      "pat_01",
+    ]);
+    expect((await api.patients.list({ search: "555-0102" })).items.map((p) => p.id)).toEqual([
+      "pat_02",
+    ]);
+    expect((await api.patients.list({ search: "MRN-1003" })).items.map((p) => p.id)).toEqual([
+      "pat_03",
+    ]);
+    expect((await api.patients.list({ status: "archived" })).total).toBe(1);
+    const page = await api.patients.list({ page: 2, pageSize: 5 });
+    expect(page.items).toHaveLength(5);
+    expect(page.total).toBe(12);
+  });
+});
+
+describe("appointments", () => {
+  it("prevents double booking and reports slots as unavailable", async () => {
+    await api.auth.login({ email: "reception@example.com", password: "demo1234" });
+    const slots = await api.appointments.getSlots("prov_1", "2026-03-06"); // Friday, future
+    expect(slots.length).toBeGreaterThan(0);
+    const slot = slots.find((s) => s.available)!;
+    const input = {
+      patientId: "pat_06",
+      providerId: "prov_1",
+      facilityId: "fac_1",
+      start: slot.start,
+      end: slot.end,
+      reason: "Test",
+    };
+    const appt = await api.appointments.create(input);
+    expect(appt.status).toBe("booked");
+    expect((await code(api.appointments.create({ ...input, patientId: "pat_07" })))?.code).toBe(
+      "conflict",
+    );
+    const after = await api.appointments.getSlots("prov_1", "2026-03-06");
+    expect(after.find((s) => s.start === slot.start)?.available).toBe(false);
+  });
+
+  it("creates notifications for patient and provider on booking", async () => {
+    await api.auth.login({ email: "reception@example.com", password: "demo1234" });
+    const [slot] = (await api.appointments.getSlots("prov_1", "2026-03-06")).filter(
+      (s) => s.available,
+    );
+    await api.appointments.create({
+      patientId: "pat_06",
+      providerId: "prov_1",
+      facilityId: "fac_1",
+      start: slot.start,
+      end: slot.end,
+      reason: "x",
+    });
+    const targets = store.query((db) =>
+      db.notifications.filter((n) => n.type === "appointment_booked").map((n) => n.userId),
+    );
+    expect(targets).toContain("usr_pat06");
+    expect(targets).toContain("usr_prov1");
+  });
+
+  it("enforces status transitions and records cancel reason", async () => {
+    await api.auth.login({ email: "reception@example.com", password: "demo1234" });
+    const id = "apt_17"; // booked, upcoming
+    expect((await api.appointments.setStatus(id, "checked_in")).status).toBe("checked_in");
+    expect((await code(api.appointments.setStatus(id, "booked")))?.code).toBe("conflict");
+    const cancelled = await api.appointments.setStatus(id, "cancelled", "Patient request");
+    expect(cancelled).toMatchObject({ status: "cancelled", cancelReason: "Patient request" });
+    expect(lastAudit().action).toBe("appointment.cancelled");
+    expect(
+      (
+        await code(
+          api.appointments.reschedule(id, { start: NOW.toISOString(), end: NOW.toISOString() }),
+        )
+      )?.code,
+    ).toBe("conflict");
+  });
+});
+
+describe("clinical notes", () => {
+  it("moves ai_draft -> provider_edited -> approved and then becomes immutable", async () => {
+    await api.auth.login({ email: "dr.chen@example.com", password: "demo1234" });
+    const note = await api.notes.create({
+      encounterId: "enc_01",
+      patientId: "pat_01",
+      status: "ai_draft",
+      aiGenerated: true,
+      subjective: "S",
+      objective: "O",
+      assessment: "A",
+      plan: "P",
+      sources: [],
+      missingInformation: [],
+    });
+    expect(note).toMatchObject({ status: "ai_draft", version: 1, aiOriginal: { plan: "P" } });
+    const edited = await api.notes.update(note.id, { plan: "New plan" });
+    expect(edited.status).toBe("provider_edited");
+    expect(edited.aiOriginal?.plan).toBe("P"); // original kept for diffing
+    const approved = await api.notes.approve(note.id);
+    expect(approved).toMatchObject({ status: "approved", approvedBy: "usr_prov1" });
+    expect(lastAudit().action).toBe("note.approved");
+    expect((await code(api.notes.update(note.id, { plan: "Sneaky" })))?.code).toBe("conflict");
+  });
+
+  it("cannot be created pre-approved, and only providers can approve", async () => {
+    await api.auth.login({ email: "dr.chen@example.com", password: "demo1234" });
+    const base = {
+      encounterId: "enc_01",
+      patientId: "pat_01",
+      aiGenerated: false,
+      subjective: "",
+      objective: "",
+      assessment: "",
+      plan: "",
+      sources: [],
+      missingInformation: [],
+    };
+    expect((await code(api.notes.create({ ...base, status: "approved" })))?.code).toBe(
+      "validation",
+    );
+    const draft = await api.notes.create({ ...base, status: "ai_draft" });
+    await api.auth.login({ email: "admin@example.com", password: "demo1234" });
+    expect((await code(api.notes.approve(draft.id)))?.code).toBe("forbidden");
+  });
+});
+
+describe("eligibility (simulated)", () => {
+  it("is deterministic by member id, updates coverage and records history", async () => {
+    await api.auth.login({ email: "reception@example.com", password: "demo1234" });
+    const active = await api.eligibility.check("pol_1"); // ...0 => active
+    expect(active).toMatchObject({ status: "active", simulated: true });
+    expect(active.response.copayUsd).toBeGreaterThan(0);
+    expect((await api.eligibility.check("pol_3")).status).toBe("inactive"); // ...7
+    expect((await api.eligibility.check("pol_4")).status).toBe("unknown"); // ...9
+    expect((await api.insurance.get("pol_3")).coverageStatus).toBe("inactive");
+    expect((await api.eligibility.history({ policyId: "pol_1" })).length).toBeGreaterThanOrEqual(2);
+    expect(lastAudit().action).toBe("eligibility.checked");
+  });
+});
+
+describe("documents", () => {
+  it("uploads, audits view/download, soft-deletes", async () => {
+    await api.auth.login({ email: "jordan.ellis@example.com", password: "demo1234" });
+    const doc = await api.documents.upload({
+      patientId: "pat_01",
+      type: "lab_report",
+      fileName: "labs.txt",
+      mimeType: "text/plain",
+      sizeBytes: 2,
+      dataUrl: "data:text/plain;base64,aGk=",
+    });
+    expect(doc.status).toBe("uploaded");
+    expect(doc).not.toHaveProperty("dataUrl");
+    expect(lastAudit().action).toBe("document.uploaded");
+    expect((await api.documents.download(doc.id)).dataUrl).toContain("base64");
+    expect(lastAudit().action).toBe("document.downloaded");
+    await api.documents.remove(doc.id);
+    expect(await api.documents.list("pat_01")).toHaveLength(0);
+    expect(
+      (
+        await code(
+          api.documents.upload({
+            patientId: "pat_01",
+            type: "other",
+            fileName: "big.pdf",
+            mimeType: "application/pdf",
+            sizeBytes: 11 * 1024 * 1024,
+            dataUrl: "x",
+          }),
+        )
+      )?.code,
+    ).toBe("validation");
+  });
+});
+
+describe("users", () => {
+  it("cannot deactivate yourself", async () => {
+    await api.auth.login({ email: "admin@example.com", password: "demo1234" });
+    expect((await code(api.users.setStatus("usr_admin", "inactive")))?.code).toBe("conflict");
+    expect((await api.users.setStatus("usr_pat01", "inactive")).status).toBe("inactive");
+  });
+});
+
+describe("ai (placeholder)", () => {
+  it("reports not_implemented until the mock AI step", async () => {
+    expect((await code(api.ai.processDocument("doc_1")))?.code).toBe("not_implemented");
+  });
+});
