@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { createMemoryStorage, createMockStore, type MockStore } from "@/lib/mock/store";
 import { buildSeed } from "@/lib/mock/seed";
+import { SAMPLE_DOCUMENTS } from "@/lib/documents/samples";
+import { officialNotes } from "@/lib/notes/record";
 import { ApiError } from "./errors";
 import { createMockApi } from "./mockApi";
 import type { ApiClient } from "./types";
@@ -12,7 +14,7 @@ let api: ApiClient;
 
 beforeEach(() => {
   store = createMockStore({ storage: createMemoryStorage(), seed: () => buildSeed(NOW) });
-  api = createMockApi({ store, latencyMs: 0, eligibilityDelayMs: 0, now: () => NOW });
+  api = createMockApi({ store, latencyMs: 0, eligibilityDelayMs: 0, aiDelayMs: 0, now: () => NOW });
 });
 
 const auditCount = () => store.query((db) => db.auditLogs.length);
@@ -329,12 +331,6 @@ describe("users", () => {
     await api.auth.login({ email: "admin@example.com", password: "demo1234" });
     expect((await code(api.users.setStatus("usr_admin", "inactive")))?.code).toBe("conflict");
     expect((await api.users.setStatus("usr_pat01", "inactive")).status).toBe("inactive");
-  });
-});
-
-describe("ai (placeholder)", () => {
-  it("reports not_implemented until the mock AI step", async () => {
-    expect((await code(api.ai.processDocument("doc_1")))?.code).toBe("not_implemented");
   });
 });
 
@@ -890,5 +886,362 @@ describe("intake forms", () => {
         )
       )?.code,
     ).toBe("conflict");
+  });
+});
+
+describe("mock AI: extraction, note draft, note review", () => {
+  const login = (email: string) => api.auth.login({ email, password: "x" });
+  const sample = (id: string) => SAMPLE_DOCUMENTS.find((d) => d.id === id)!;
+  const upload = (id: string, extra: Record<string, unknown> = {}) => {
+    const s = sample(id);
+    return api.documents.upload({
+      patientId: "pat_01",
+      type: s.type,
+      fileName: s.fileName,
+      mimeType: s.format === "pdf" ? "application/pdf" : "text/plain",
+      sizeBytes: s.text.length,
+      dataUrl: "data:text/plain;base64,aGk=",
+      extractedText: s.text,
+      ...extra,
+    });
+  };
+  const intake = {
+    chiefComplaint: "Chest tightness on exertion",
+    symptoms: { description: "Tightness when climbing stairs", onset: "3 weeks", severity: 5 },
+    medications: [{ name: "Metformin", dose: "500 mg", frequency: "twice daily" }],
+    allergies: [{ substance: "Penicillin", reaction: "Hives", severity: "moderate" as const }],
+    social: { smoking: "never" as const, alcohol: "occasional" as const, notes: "" },
+    consent: true,
+  };
+  const actions = () => store.query((db) => db.auditLogs.map((l) => `${l.action}|${l.role}`));
+
+  /** Patient with all 3 samples processed + a submitted intake, and an appointment with Dr. Chen. */
+  async function seedPatientData() {
+    await login("jordan.ellis@example.com");
+    const slot = (await api.appointments.getSlots("prov_1", "2026-03-06")).find(
+      (s) => s.available,
+    )!;
+    const appt = await api.appointments.create({
+      patientId: "pat_01",
+      providerId: "prov_1",
+      facilityId: "fac_1",
+      start: slot.start,
+      end: slot.end,
+      reason: "Chest tightness",
+    });
+    await api.intake.submit({ patientId: "pat_01", appointmentId: appt.id, data: intake });
+    const docs = [];
+    for (const id of ["lab-report", "referral-letter", "medication-list"]) {
+      const d = await upload(id);
+      await api.ai.processDocument(d.id);
+      docs.push(d);
+    }
+    return { appt, docs };
+  }
+
+  describe("processDocument", () => {
+    it("moves a document uploaded -> processing -> processed and stores a draft extraction", async () => {
+      const slow = createMockApi({ store, latencyMs: 0, aiDelayMs: 60, now: () => NOW });
+      await login("jordan.ellis@example.com");
+      const d = await upload("lab-report");
+      expect(d.status).toBe("uploaded");
+      const pending = slow.ai.processDocument(d.id);
+      await new Promise((r) => setTimeout(r, 15));
+      expect((await api.documents.list("pat_01"))[0].status).toBe("processing");
+      const e = await pending;
+      expect(e).toMatchObject({ documentId: d.id, isDraft: true, documentKind: "Lab report" });
+      expect(e.labResults).toHaveLength(10);
+      const after = (await api.documents.list("pat_01"))[0];
+      expect(after.status).toBe("processed");
+      expect(after.processedAt).toBeTruthy();
+      expect(actions()).toContain("ai.extraction.run|patient");
+      const note = store.query((db) =>
+        db.notifications.filter((n) => n.type === "document_processed"),
+      );
+      expect(note).toHaveLength(1);
+      expect(note[0].userId).toBe("usr_pat01");
+    });
+
+    it("is deterministic and replaces the previous result when run again", async () => {
+      await login("jordan.ellis@example.com");
+      const d = await upload("medication-list");
+      const a = await api.ai.processDocument(d.id);
+      const b = await api.ai.processDocument(d.id);
+      expect({ ...a, generatedAt: 0 }).toEqual({ ...b, generatedAt: 0 });
+      expect(store.query((db) => db.extractions)).toHaveLength(1);
+    });
+
+    it("fails clearly for a file the demo AI cannot read", async () => {
+      await login("jordan.ellis@example.com");
+      const d = await upload("lab-report", {
+        extractedText: undefined,
+        fileName: "scan.png",
+        mimeType: "image/png",
+      });
+      const err = await code(api.ai.processDocument(d.id));
+      expect(err?.code).toBe("validation");
+      expect(err?.message).toMatch(/text-based files/);
+      const row = (await api.documents.list("pat_01"))[0];
+      expect(row.status).toBe("failed");
+      expect(row.processingError).toMatch(/text-based/);
+      expect(actions()).toContain("ai.extraction.failed|patient");
+    });
+
+    it("flags a document that belongs to someone else", async () => {
+      await login("jordan.ellis@example.com");
+      const d = await upload("lab-report", {
+        extractedText: sample("lab-report").text.replace("Jordan Ellis", "Priya Nair"),
+      });
+      const e = await api.ai.processDocument(d.id);
+      expect(e.missingInformation.join(" ")).toMatch(/does not match this patient/);
+    });
+
+    it("only the owner or a provider can run it; reception and others cannot", async () => {
+      await login("jordan.ellis@example.com");
+      const d = await upload("lab-report");
+      await login("reception@example.com");
+      expect((await code(api.ai.processDocument(d.id)))?.code).toBe("forbidden");
+      const other = store.query((db) =>
+        db.users.find((u) => u.role === "patient" && u.patientId !== "pat_01")!,
+      );
+      await login(other.email);
+      expect((await code(api.ai.processDocument(d.id)))?.code).toBe("forbidden");
+      await login("dr.chen@example.com");
+      expect((await api.ai.processDocument(d.id)).documentId).toBe(d.id);
+    });
+  });
+
+  describe("reading extractions", () => {
+    it("the owner and providers can read them, nobody else", async () => {
+      const { docs } = await seedPatientData();
+      expect((await api.ai.getExtraction(docs[0].id))?.documentKind).toBe("Lab report");
+      expect((await code(api.ai.listExtractions("pat_01")))?.code).toBe("forbidden");
+      await login("dr.chen@example.com");
+      expect(await api.ai.listExtractions("pat_01")).toHaveLength(3);
+      expect(actions()).toContain("ai.summary.viewed|provider");
+      await login("reception@example.com");
+      expect((await code(api.ai.getExtraction(docs[0].id)))?.code).toBe("forbidden");
+      expect((await code(api.ai.listExtractions("pat_01")))?.code).toBe("forbidden");
+      await login("admin@example.com");
+      expect((await code(api.ai.getExtraction(docs[0].id)))?.code).toBe("forbidden");
+    });
+
+    it("deleted documents drop out of the summary", async () => {
+      const { docs } = await seedPatientData();
+      await api.documents.remove(docs[0].id);
+      await login("dr.chen@example.com");
+      expect(await api.ai.listExtractions("pat_01")).toHaveLength(2);
+    });
+  });
+
+  describe("generateNoteDraft", () => {
+    it("builds a cited SOAP draft from the intake form and the extracted documents", async () => {
+      const { appt } = await seedPatientData();
+      await login("dr.chen@example.com");
+      const draft = await api.ai.generateNoteDraft({ patientId: "pat_01", appointmentId: appt.id });
+      expect(draft.status).toBe("ai_draft");
+      expect(draft.subjective).toMatch(
+        /37-year-old woman presenting with Chest tightness on exertion/,
+      );
+      expect(draft.subjective).toMatch(
+        /Patient-reported medications: Metformin 500 mg twice daily/,
+      );
+      expect(draft.objective).toMatch(/Hemoglobin A1c 6\.4 % \(high/);
+      expect(draft.assessment).toMatch(/Pre-diabetes/);
+      expect(draft.plan).toMatch(/repeat panel in 3 months/);
+      expect(draft.sources.length).toBeGreaterThan(8);
+      expect(draft.sources.some((s) => s.kind === "intake")).toBe(true);
+      expect(draft.sources.some((s) => s.kind === "document")).toBe(true);
+      // every [n] points at a real source
+      const marks = [
+        ...(draft.subjective + draft.objective + draft.assessment + draft.plan).matchAll(
+          /\[(\d+)\]/g,
+        ),
+      ];
+      expect(marks.length).toBeGreaterThan(10);
+      for (const m of marks) expect(draft.sources[Number(m[1]) - 1]).toBeTruthy();
+      expect(actions()).toContain("ai.draft.generated|provider");
+    });
+
+    it("lists what is missing or needs confirming", async () => {
+      const { appt } = await seedPatientData();
+      await login("dr.chen@example.com");
+      const draft = await api.ai.generateNoteDraft({ patientId: "pat_01", appointmentId: appt.id });
+      const missing = draft.missingInformation.join("\n");
+      expect(missing).toMatch(/Confirm whether the patient takes Atorvastatin/);
+      expect(missing).toMatch(/Confirm allergy to Latex/);
+    });
+
+    it("also works with no intake form and says so", async () => {
+      await login("jordan.ellis@example.com");
+      await api.ai.processDocument((await upload("lab-report")).id);
+      await login("dr.chen@example.com");
+      const draft = await api.ai.generateNoteDraft({ patientId: "pat_01" });
+      expect(draft.subjective).toMatch(/No submitted intake form/);
+      expect(draft.missingInformation).toContain("No submitted intake form for this patient");
+    });
+
+    it("mentions documents that are not processed yet", async () => {
+      await login("jordan.ellis@example.com");
+      await upload("lab-report");
+      await login("dr.chen@example.com");
+      const draft = await api.ai.generateNoteDraft({ patientId: "pat_01" });
+      expect(draft.missingInformation.join(" ")).toMatch(
+        /sample-lab-report\.pdf has not been processed yet/,
+      );
+    });
+
+    it("is for providers only, and only for their own appointments", async () => {
+      const { appt } = await seedPatientData();
+      for (const email of [
+        "jordan.ellis@example.com",
+        "reception@example.com",
+        "admin@example.com",
+      ]) {
+        await login(email);
+        expect((await code(api.ai.generateNoteDraft({ patientId: "pat_01" })))?.code).toBe(
+          "forbidden",
+        );
+      }
+      await login("dr.okafor@example.com");
+      expect(
+        (await code(api.ai.generateNoteDraft({ patientId: "pat_01", appointmentId: appt.id })))
+          ?.code,
+      ).toBe("forbidden");
+    });
+  });
+
+  describe("review and approval", () => {
+    async function startNote() {
+      const { appt } = await seedPatientData();
+      await login("dr.chen@example.com");
+      const enc = await api.encounters.ensure({ patientId: "pat_01", appointmentId: appt.id });
+      const draft = await api.ai.generateNoteDraft({ patientId: "pat_01", appointmentId: appt.id });
+      const note = await api.notes.create({
+        encounterId: enc.id,
+        patientId: "pat_01",
+        status: "ai_draft",
+        aiGenerated: true,
+        subjective: draft.subjective,
+        objective: draft.objective,
+        assessment: draft.assessment,
+        plan: draft.plan,
+        sources: draft.sources,
+        missingInformation: draft.missingInformation,
+      });
+      return { appt, enc, note };
+    }
+
+    it("ensure() is idempotent per appointment and rejects other providers' visits", async () => {
+      const { appt, enc } = await startNote();
+      expect(
+        (await api.encounters.ensure({ patientId: "pat_01", appointmentId: appt.id })).id,
+      ).toBe(enc.id);
+      expect(enc).toMatchObject({
+        status: "in_progress",
+        appointmentId: appt.id,
+        providerId: "prov_1",
+      });
+      const adhoc = await api.encounters.ensure({ patientId: "pat_01" });
+      expect((await api.encounters.ensure({ patientId: "pat_01" })).id).toBe(adhoc.id);
+      await login("dr.okafor@example.com");
+      expect(
+        (await code(api.encounters.ensure({ patientId: "pat_01", appointmentId: appt.id })))?.code,
+      ).toBe("forbidden");
+      await login("reception@example.com");
+      expect((await code(api.encounters.ensure({ patientId: "pat_01" })))?.code).toBe("forbidden");
+    });
+
+    it("ai_draft -> provider_edited -> approved, then read-only", async () => {
+      const { note } = await startNote();
+      expect(note).toMatchObject({ status: "ai_draft", aiGenerated: true });
+      expect((await code(api.notes.approve(note.id)))?.code).toBe("conflict"); // not reviewed yet
+      const edited = await api.notes.update(note.id, { plan: `${note.plan}\n- Order ECG.` });
+      expect(edited.status).toBe("provider_edited");
+      expect(edited.aiOriginal?.plan).toBe(note.plan);
+      const done = await api.notes.approve(note.id);
+      expect(done).toMatchObject({ status: "approved", approvedBy: "usr_prov1" });
+      expect((await code(api.notes.update(note.id, { plan: "x" })))?.code).toBe("conflict");
+      expect((await code(api.notes.markEdited(note.id)))?.code).toBe("conflict");
+      const log = actions();
+      for (const a of [
+        "ai.extraction.run|patient",
+        "ai.draft.generated|provider",
+        "ai.draft.saved|provider",
+        "note.edited|provider",
+        "note.approved|provider",
+      ])
+        expect(log).toContain(a);
+    });
+
+    it("'mark as reviewed' lets an unchanged draft be approved", async () => {
+      const { note } = await startNote();
+      expect((await api.notes.markEdited(note.id)).status).toBe("provider_edited");
+      expect((await api.notes.approve(note.id)).status).toBe("approved");
+    });
+
+    it("ticking the checklist does not count as editing the note", async () => {
+      const { note } = await startNote();
+      const item = note.missingInformation[0];
+      const r = await api.notes.update(note.id, { missingResolved: [item, "not a real item"] });
+      expect(r.status).toBe("ai_draft");
+      expect(r.missingResolved).toEqual([item]);
+    });
+
+    it("an amendment is a new version; the approved one stays official until it is approved", async () => {
+      const { note, enc } = await startNote();
+      await api.notes.markEdited(note.id);
+      await api.notes.approve(note.id);
+      const v2 = await api.notes.amend(note.id);
+      expect(v2).toMatchObject({ version: 2, status: "provider_edited", supersedes: note.id });
+      expect(v2.approvedAt).toBeUndefined();
+      expect(v2.aiOriginal).toEqual(note.aiOriginal);
+      expect((await code(api.notes.amend(note.id)))?.code).toBe("conflict");
+      let all = await api.notes.listByEncounter(enc.id);
+      expect(officialNotes(all).map((n) => n.version)).toEqual([1]); // draft v2 is NOT official
+      await api.notes.update(v2.id, { plan: "Amended plan" });
+      await api.notes.approve(v2.id);
+      all = await api.notes.listByEncounter(enc.id);
+      expect(officialNotes(all).map((n) => n.version)).toEqual([2]);
+      expect(all.find((n) => n.version === 1)?.status).toBe("approved"); // history kept
+      expect(actions()).toContain("note.amended|provider");
+    });
+
+    it("only providers can read or write notes", async () => {
+      const { note, enc } = await startNote();
+      for (const email of [
+        "jordan.ellis@example.com",
+        "reception@example.com",
+        "admin@example.com",
+      ]) {
+        await login(email);
+        expect((await code(api.notes.get(note.id)))?.code).toBe("forbidden");
+        expect((await code(api.notes.listByEncounter(enc.id)))?.code).toBe("forbidden");
+        expect((await code(api.notes.update(note.id, { plan: "x" })))?.code).toBe("forbidden");
+        expect((await code(api.notes.approve(note.id)))?.code).toBe("forbidden");
+      }
+    });
+
+    it("rejects a note for a patient who is not the encounter's patient", async () => {
+      const { enc } = await startNote();
+      expect(
+        (
+          await code(
+            api.notes.create({
+              encounterId: enc.id,
+              patientId: "pat_02",
+              status: "ai_draft",
+              aiGenerated: false,
+              subjective: "",
+              objective: "",
+              assessment: "",
+              plan: "",
+              sources: [],
+              missingInformation: [],
+            }),
+          )
+        )?.code,
+      ).toBe("validation");
+    });
   });
 });

@@ -4,6 +4,7 @@ import {
   Building2,
   CalendarClock,
   ExternalLink,
+  Sparkles,
   MessageSquareText,
   Phone,
   Mail,
@@ -140,6 +141,15 @@ function DrawerBody({ id }: { id: string }) {
                   >
                     Open patient record
                     <ExternalLink className="size-3.5" aria-hidden />
+                  </Link>
+                )}
+                {role === "provider" && (
+                  <Link
+                    href={`/provider/patients/${p.id}?tab=ai`}
+                    className="inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
+                  >
+                    AI summary &amp; note
+                    <Sparkles className="size-3.5" aria-hidden />
                   </Link>
                 )}
               </div>

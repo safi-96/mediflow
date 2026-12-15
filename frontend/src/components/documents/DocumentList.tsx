@@ -9,17 +9,21 @@ import {
   FlaskConical,
   IdCard,
   Mail,
+  Loader2,
   Pill,
+  RotateCw,
+  Sparkles,
   Trash2,
   type LucideIcon,
 } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
+import { ExtractionPreviewDialog } from "@/components/ai/ExtractionPreviewDialog";
 import { errorMessage } from "@/components/common/ErrorState";
 import { IconTile, type IconTone } from "@/components/ui-extras";
 import { Button } from "@/components/ui/button";
 import { DOC_TYPE_LABELS, fileKind, formatBytes, saveDataUrl } from "@/lib/documents/files";
-import { useDownloadDocument } from "@/lib/hooks";
+import { useDownloadDocument, useProcessDocument } from "@/lib/hooks";
 import type { DocumentType, PatientDocument } from "@/types";
 import { DeleteDocumentDialog } from "./DeleteDocumentDialog";
 import { DocumentPreviewDialog } from "./DocumentPreviewDialog";
@@ -35,15 +39,20 @@ const TYPE_VISUALS: Record<DocumentType, { icon: LucideIcon; tone: IconTone }> =
 
 /**
  * Documents as rows with preview, download and (for the owner) delete.
- * `canDelete` hides delete for staff, who can only look.
+ * `canDelete` hides delete for staff, who can only look. `patientView` adds the plain-words
+ * "What we found" preview and the retry button for the owner.
  */
 export function DocumentList({
   documents,
   canDelete = false,
+  patientView = false,
 }: {
   documents: PatientDocument[];
   canDelete?: boolean;
+  patientView?: boolean;
 }) {
+  const [found, setFound] = useState<PatientDocument | null>(null);
+  const process = useProcessDocument();
   const [preview, setPreview] = useState<PatientDocument | null>(null);
   const [removing, setRemoving] = useState<PatientDocument | null>(null);
   const download = useDownloadDocument();
@@ -85,7 +94,46 @@ export function DocumentList({
                 </p>
               </div>
               <DocumentStatusChip status={d.status} />
+              {patientView && d.status === "processing" && (
+                <p
+                  className="flex basis-full items-center gap-2 text-xs text-muted-foreground"
+                  role="status"
+                >
+                  <Loader2 className="size-3 animate-spin motion-reduce:animate-none" aria-hidden />
+                  Reading your document…
+                </p>
+              )}
+              {patientView && d.status === "failed" && (
+                <p className="flex basis-full flex-wrap items-center gap-2 text-xs text-rose-800">
+                  {d.processingError ?? "We couldn't read this document."}
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={process.isPending}
+                    onClick={() =>
+                      process.mutate(d.id, {
+                        onError: (e) => toast.error(errorMessage(e, "We couldn't read it again.")),
+                      })
+                    }
+                  >
+                    <RotateCw aria-hidden />
+                    Try again
+                  </Button>
+                </p>
+              )}
               <div className="flex items-center gap-1">
+                {patientView && d.status === "processed" && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    data-testid="what-we-found"
+                    aria-label={`What we found in ${d.fileName}`}
+                    onClick={() => setFound(d)}
+                  >
+                    <Sparkles aria-hidden />
+                    What we found
+                  </Button>
+                )}
                 <Button
                   variant="ghost"
                   size="icon"
@@ -119,6 +167,7 @@ export function DocumentList({
           );
         })}
       </ul>
+      <ExtractionPreviewDialog document={found} onClose={() => setFound(null)} />
       <DocumentPreviewDialog document={preview} onClose={() => setPreview(null)} />
       <DeleteDocumentDialog document={removing} onClose={() => setRemoving(null)} />
     </>

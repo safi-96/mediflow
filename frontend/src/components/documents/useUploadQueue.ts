@@ -11,7 +11,7 @@ import {
   readTextContent,
 } from "@/lib/documents/files";
 import { fetchSampleFile, type SampleDocument } from "@/lib/documents/samples";
-import { useUploadDocument } from "@/lib/hooks";
+import { useProcessDocument, useUploadDocument } from "@/lib/hooks";
 import type { DocumentType } from "@/types";
 
 export type QueueState = "staged" | "uploading" | "done" | "error" | "rejected";
@@ -38,6 +38,7 @@ const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 export function useUploadQueue(patientId: string | undefined) {
   const [items, setItems] = useState<QueueItem[]>([]);
   const upload = useUploadDocument();
+  const process = useProcessDocument();
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -70,8 +71,9 @@ export function useUploadQueue(patientId: string | undefined) {
             ),
           90,
         );
+        let uploaded: { id: string } | undefined;
         try {
-          await Promise.all([
+          [uploaded] = await Promise.all([
             upload.mutateAsync({
               patientId,
               type: item.type,
@@ -86,6 +88,8 @@ export function useUploadQueue(patientId: string | undefined) {
         } finally {
           clearInterval(tick);
         }
+        // Straight away, the (mock) AI starts reading it. The list shows Processing -> Processed.
+        if (uploaded) process.mutateAsync(uploaded.id).catch(() => undefined);
         patch(item.key, { state: "done", progress: 100 });
         setTimeout(() => {
           if (mounted.current) setItems((cur) => cur.filter((i) => i.key !== item.key));
@@ -96,7 +100,7 @@ export function useUploadQueue(patientId: string | undefined) {
         return false;
       }
     },
-    [patientId, patch, upload],
+    [patientId, patch, upload, process],
   );
 
   const addFiles = useCallback((files: File[]) => {

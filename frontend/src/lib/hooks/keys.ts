@@ -24,6 +24,11 @@ export const qk = {
       ["intake", "form", patientId, appointmentId ?? "general"] as const,
     list: (patientId: string) => ["intake", "list", patientId] as const,
   },
+  ai: {
+    all: ["ai"] as const,
+    extraction: (documentId: string) => ["ai", "extraction", documentId] as const,
+    list: (patientId: string) => ["ai", "list", patientId] as const,
+  },
   encounters: {
     all: ["encounters"] as const,
     list: (f?: unknown) => ["encounters", "list", f ?? {}] as const,

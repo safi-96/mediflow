@@ -42,6 +42,9 @@ import type { Db } from "@/lib/mock/db";
 import { newId } from "@/lib/mock/ids";
 import { mockStore, type MockStore } from "@/lib/mock/store";
 import { generateSlots, validateWeeklyAvailability } from "@/lib/appointments/slots";
+import { extractFromText } from "@/lib/ai/extract";
+import { buildNoteDraft } from "@/lib/ai/noteDraft";
+import { buildPatientSummary } from "@/lib/ai/summary";
 import { normalizeIntake, validateForSubmit } from "@/lib/intake/intake";
 import { can, type Permission } from "@/lib/rbac";
 import { ApiError } from "./errors";
@@ -53,6 +56,8 @@ export interface MockApiOptions {
   latencyMs?: number;
   /** Extra delay for the simulated payer call (the demo wants ~1-2s). */
   eligibilityDelayMs?: number;
+  /** How long the mock AI "thinks" while reading a document. Use 0 in tests. */
+  aiDelayMs?: number;
   now?: () => Date;
 }
 
@@ -124,6 +129,8 @@ function matchesPatientSearch(p: Patient, needle: string): boolean {
   });
 }
 
+const SOAP_FIELDS = ["subjective", "objective", "assessment", "plan"] as const;
+
 const APPOINTMENT_TRANSITIONS: Record<AppointmentStatus, AppointmentStatus[]> = {
   requested: ["booked", "cancelled"],
   booked: ["checked_in", "cancelled", "no_show", "completed"],
@@ -157,6 +164,7 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
   const store = opts.store ?? mockStore;
   const latency = opts.latencyMs ?? 150;
   const eligibilityDelay = opts.eligibilityDelayMs ?? 1200;
+  const aiDelay = opts.aiDelayMs ?? 1500;
   const now = opts.now ?? (() => new Date());
 
   const wait = (ms: number) =>
@@ -439,6 +447,22 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
       );
     }
     return target;
+  }
+
+  // ---- AI helpers
+  const providerIdOf = (db: Db, actor: Actor) =>
+    db.users.find((u) => u.id === actor.id)?.providerId;
+
+  /** The patient who owns the document, or a provider. Nobody else sees AI output. */
+  function assertExtractionAccess(db: Db, patientId: string): Actor {
+    const actor = requireActor(db);
+    if (actor.role === "patient") {
+      requirePermission(db, "document.view_own");
+      if (patientId !== ownPatientId(db))
+        throw new ApiError("forbidden", "You can only see AI results for your own documents");
+      return actor;
+    }
+    return requirePermission(db, "ai.view_summary", "You do not have access to AI results");
   }
 
   // ---- generic factory for diagnoses / medications / allergies
@@ -1117,19 +1141,74 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
     encounters: {
       list: (f = {}) =>
         run(() =>
-          store.query((db) =>
-            db.encounters
+          store.query((db) => {
+            requirePermission(db as Db, "encounter.view");
+            return db.encounters
               .filter((e) => !f.patientId || e.patientId === f.patientId)
               .filter((e) => !f.providerId || e.providerId === f.providerId)
               .filter((e) => !f.status || e.status === f.status)
-              .sort((a, b) => b.start.localeCompare(a.start)),
-          ),
+              .sort((a, b) => b.start.localeCompare(a.start));
+          }),
         ),
-      get: (id) => run(() => store.query((db) => must(db.encounters, id, "Encounter"))),
+      get: (id) =>
+        run(() =>
+          store.query((db) => {
+            requirePermission(db as Db, "encounter.view");
+            return must(db.encounters, id, "Encounter");
+          }),
+        ),
+      ensure: (input) =>
+        run(() =>
+          store.transact((db) => {
+            const actor = requirePermission(db, "encounter.create");
+            const providerId = providerIdOf(db, actor);
+            if (!providerId) throw new ApiError("forbidden", "Only a provider can start a note");
+            const patient = must(db.patients, input.patientId, "Patient");
+            const provider = must(db.providers, providerId, "Provider");
+            const appt = input.appointmentId
+              ? must(db.appointments, input.appointmentId, "Appointment")
+              : undefined;
+            if (appt && appt.patientId !== patient.id)
+              throw new ApiError("validation", "That appointment belongs to another patient");
+            if (appt && appt.providerId !== providerId)
+              throw new ApiError("forbidden", "That appointment is on another provider's schedule");
+            const existing = db.encounters.find((e) =>
+              appt
+                ? e.appointmentId === appt.id
+                : !e.appointmentId &&
+                  e.patientId === patient.id &&
+                  e.providerId === providerId &&
+                  e.status === "in_progress",
+            );
+            if (existing) return existing;
+            const ts = stamp();
+            const e = {
+              id: newId("enc"),
+              patientId: patient.id,
+              providerId,
+              ...(appt ? { appointmentId: appt.id } : {}),
+              facilityId: appt?.facilityId ?? provider.facilityId,
+              status: "in_progress" as const,
+              class: "AMB",
+              reason: appt?.reason || "Chart review",
+              start: appt?.start ?? ts,
+              createdAt: ts,
+              updatedAt: ts,
+            };
+            db.encounters.push(e);
+            audit(db, {
+              action: "encounter.created",
+              entityType: "encounter",
+              entityId: e.id,
+              summary: "Encounter started for a clinical note",
+            });
+            return e;
+          }),
+        ),
       create: (input) =>
         run(() =>
           store.transact((db) => {
-            requireActor(db);
+            requirePermission(db, "encounter.create");
             const data = parse(EncounterCreateSchema, input);
             must(db.patients, data.patientId, "Patient");
             must(db.providers, data.providerId, "Provider");
@@ -1148,7 +1227,7 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
       finish: (id) =>
         run(() =>
           store.transact((db) => {
-            requireActor(db);
+            requirePermission(db, "encounter.create");
             const e = must(db.encounters, id, "Encounter");
             if (e.status === "finished")
               throw new ApiError("conflict", "Encounter is already finished");
@@ -1177,46 +1256,50 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
     notes: {
       listByEncounter: (encounterId) =>
         run(() =>
-          store.query((db) =>
-            db.notes
+          store.query((db) => {
+            requirePermission(db as Db, "clinical.view");
+            return db.notes
               .filter((n) => n.encounterId === encounterId)
-              .sort((a, b) => a.version - b.version),
-          ),
+              .sort((a, b) => a.version - b.version);
+          }),
         ),
       listByPatient: (patientId) =>
         run(() =>
-          store.query((db) =>
-            db.notes
+          store.query((db) => {
+            requirePermission(db as Db, "clinical.view");
+            return db.notes
               .filter((n) => n.patientId === patientId)
-              .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
-          ),
+              .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+          }),
         ),
       get: (id) =>
         run(() =>
           store.transact((db) => {
+            requirePermission(db, "clinical.view");
             const n = must(db.notes, id, "Note");
-            if (actorFromSession(db))
-              audit(db, {
-                action: "note.viewed",
-                entityType: "clinical_note",
-                entityId: id,
-                summary: `Clinical note viewed (${n.status})`,
-              });
+            audit(db, {
+              action: "note.viewed",
+              entityType: "clinical_note",
+              entityId: id,
+              summary: `Clinical note viewed (${n.status})`,
+            });
             return n;
           }),
         ),
       create: (input) =>
         run(() =>
           store.transact((db) => {
-            const actor = requireActor(db);
+            const actor = requirePermission(db, "note.edit");
             const data = parse(ClinicalNoteCreateSchema, input);
             if (data.status === "approved")
               throw new ApiError(
                 "validation",
                 "A note cannot be created as approved; a provider must approve it",
               );
-            must(db.encounters, data.encounterId, "Encounter");
+            const enc = must(db.encounters, data.encounterId, "Encounter");
             must(db.patients, data.patientId, "Patient");
+            if (enc.patientId !== data.patientId)
+              throw new ApiError("validation", "That encounter belongs to another patient");
             const ts = stamp();
             const note = {
               ...data,
@@ -1249,7 +1332,7 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
       update: (id, patch) =>
         run(() =>
           store.transact((db) => {
-            requireActor(db);
+            requirePermission(db, "note.edit");
             const n = must(db.notes, id, "Note");
             if (n.status === "approved")
               throw new ApiError(
@@ -1257,10 +1340,16 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
                 "Approved notes are read-only. Create an amendment instead.",
               );
             const before = structuredClone(n);
-            Object.assign(n, onlyProvided(patch, patch), { updatedAt: stamp() });
+            const next = { ...onlyProvided(patch, patch) };
+            if (next.missingResolved)
+              next.missingResolved = next.missingResolved.filter((x) =>
+                (next.missingInformation ?? n.missingInformation).includes(x),
+              );
+            Object.assign(n, next, { updatedAt: stamp() });
             const diff = changedFields(before, n);
             if (!diff) return n;
-            n.status = "provider_edited";
+            // Ticking a checklist item alone is not an edit of the note text.
+            if (SOAP_FIELDS.some((k) => n[k] !== before[k])) n.status = "provider_edited";
             audit(db, {
               action: "note.edited",
               entityType: "clinical_note",
@@ -1271,14 +1360,40 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
             return n;
           }),
         ),
+      markEdited: (id) =>
+        run(() =>
+          store.transact((db) => {
+            requirePermission(db, "note.edit");
+            const n = must(db.notes, id, "Note");
+            if (n.status !== "ai_draft")
+              throw new ApiError("conflict", "Only an AI draft needs to be marked as reviewed");
+            n.status = "provider_edited";
+            n.updatedAt = stamp();
+            audit(db, {
+              action: "note.edited",
+              entityType: "clinical_note",
+              entityId: id,
+              summary: "AI draft reviewed by provider (marked as edited)",
+              before: { status: "ai_draft" },
+              after: { status: "provider_edited" },
+            });
+            return n;
+          }),
+        ),
       approve: (id) =>
         run(() =>
           store.transact((db) => {
             const actor = requireActor(db);
             if (actor.role !== "provider")
               throw new ApiError("forbidden", "Only a provider can approve a clinical note");
+            requirePermission(db, "note.approve");
             const n = must(db.notes, id, "Note");
             if (n.status === "approved") throw new ApiError("conflict", "Note is already approved");
+            if (n.aiGenerated && n.status === "ai_draft")
+              throw new ApiError(
+                "conflict",
+                "Review the AI draft first: edit it, or mark it as reviewed, before approving",
+              );
             const prev = n.status;
             n.status = "approved";
             n.approvedBy = actor.id!;
@@ -1288,11 +1403,46 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
               action: "note.approved",
               entityType: "clinical_note",
               entityId: id,
-              summary: "Clinical note approved and signed",
+              summary: `Clinical note v${n.version} approved and signed`,
               before: { status: prev },
               after: { status: "approved" },
             });
             return n;
+          }),
+        ),
+      amend: (id) =>
+        run(() =>
+          store.transact((db) => {
+            const actor = requirePermission(db, "note.edit");
+            const n = must(db.notes, id, "Note");
+            if (n.status !== "approved")
+              throw new ApiError("conflict", "Only an approved note can be amended");
+            if (db.notes.some((x) => x.encounterId === n.encounterId && x.version > n.version))
+              throw new ApiError(
+                "conflict",
+                "A newer version already exists. Open that one instead.",
+              );
+            const ts = stamp();
+            const next = {
+              ...structuredClone(n),
+              id: newId("note"),
+              version: n.version + 1,
+              status: "provider_edited" as const,
+              supersedes: n.id,
+              authorId: actor.id!,
+              createdAt: ts,
+              updatedAt: ts,
+            };
+            delete next.approvedBy;
+            delete next.approvedAt;
+            db.notes.push(next);
+            audit(db, {
+              action: "note.amended",
+              entityType: "clinical_note",
+              entityId: next.id,
+              summary: `Amendment started: version ${next.version} of an approved note`,
+            });
+            return next;
           }),
         ),
     },
@@ -1641,13 +1791,185 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
 
     // -------------------------------------------------------------- ai (mock arrives in a later step)
     ai: {
-      processDocument: () =>
-        Promise.reject(
-          new ApiError("not_implemented", "Mock AI extraction is built in a later step"),
+      async processDocument(id) {
+        // Step 1: mark the document as processing, so every screen can show it.
+        await run(() =>
+          store.transact((db) => {
+            const d = must(db.documents, id, "Document");
+            if (d.deletedAt) throw new ApiError("not_found", "Document not found");
+            const actor = requireActor(db);
+            if (actor.role === "patient") {
+              requirePermission(db, "document.upload_own");
+              if (d.patientId !== ownPatientId(db))
+                throw new ApiError("forbidden", "You can only process your own documents");
+            } else requirePermission(db, "ai.generate_draft");
+            d.status = "processing";
+            delete d.processingError;
+          }),
+        );
+        // The "thinking" time.
+        await wait(aiDelay);
+        // Step 2: read the text and store the structured result (a DRAFT, never approved).
+        const outcome = await run(() =>
+          store.transact((db) => {
+            const d = must(db.documents, id, "Document");
+            if (d.deletedAt)
+              throw new ApiError("not_found", "Document was deleted while processing");
+            const actor = requireActor(db);
+            if (!d.extractedText?.trim()) {
+              const message =
+                "The demo AI can only read text-based files and the sample documents. Try a TXT file or a sample.";
+              d.status = "failed";
+              d.processingError = message;
+              audit(db, {
+                action: "ai.extraction.failed",
+                entityType: "patient_document",
+                entityId: id,
+                summary: `AI extraction failed (${d.fileName}): no readable text`,
+              });
+              return { failed: message };
+            }
+            const patient = must(db.patients, d.patientId, "Patient");
+            const extraction = extractFromText(d.extractedText, {
+              documentId: d.id,
+              documentType: d.type,
+              patient: {
+                givenNames: patient.name.given,
+                family: patient.name.family,
+                birthDate: patient.birthDate,
+              },
+              now: stamp(),
+            });
+            db.extractions = db.extractions.filter((e) => e.documentId !== id);
+            db.extractions.push(extraction);
+            d.status = "processed";
+            d.processedAt = extraction.generatedAt;
+            delete d.processingError;
+            const items =
+              extraction.medications.length +
+              extraction.allergies.length +
+              extraction.diagnoses.length +
+              extraction.vitals.length +
+              extraction.labResults.length;
+            audit(db, {
+              action: "ai.extraction.run",
+              entityType: "patient_document",
+              entityId: id,
+              summary: `AI extraction run on ${d.fileName}: ${items} items (draft)`,
+            });
+            if (actor.role === "patient")
+              notify(
+                db,
+                actor.id!,
+                "document_processed",
+                "Document processed",
+                `${d.fileName} was read. A provider will review the results.`,
+                "/portal/documents",
+              );
+            return { extraction };
+          }),
+        );
+        if (!outcome.extraction)
+          throw new ApiError("validation", outcome.failed ?? "The document could not be read");
+        return outcome.extraction;
+      },
+
+      getExtraction: (documentId) =>
+        run(() =>
+          store.transact((db) => {
+            const d = must(db.documents, documentId, "Document");
+            if (d.deletedAt) throw new ApiError("not_found", "Document not found");
+            const actor = assertExtractionAccess(db, d.patientId);
+            const e = db.extractions.find((x) => x.documentId === documentId) ?? null;
+            if (e && actor.role !== "patient")
+              audit(db, {
+                action: "ai.extraction.viewed",
+                entityType: "patient_document",
+                entityId: documentId,
+                summary: `AI extraction viewed (${d.fileName})`,
+              });
+            return e;
+          }),
         ),
-      generateNoteDraft: () =>
-        Promise.reject(
-          new ApiError("not_implemented", "Mock AI note drafting is built in a later step"),
+
+      listExtractions: (patientId) =>
+        run(() =>
+          store.transact((db) => {
+            const actor = assertExtractionAccess(db, patientId);
+            if (actor.role === "patient")
+              throw new ApiError("forbidden", "AI summaries are for providers");
+            const live = new Set(
+              db.documents
+                .filter((d) => d.patientId === patientId && !d.deletedAt)
+                .map((d) => d.id),
+            );
+            const list = db.extractions.filter((e) => live.has(e.documentId));
+            audit(db, {
+              action: "ai.summary.viewed",
+              entityType: "patient",
+              entityId: patientId,
+              summary: `AI summary viewed (${list.length} document${list.length === 1 ? "" : "s"})`,
+            });
+            return list;
+          }),
+        ),
+
+      generateNoteDraft: (input) =>
+        run(() =>
+          store.transact((db) => {
+            const actor = requirePermission(db, "ai.generate_draft");
+            const patient = must(db.patients, input.patientId, "Patient");
+            const appt = input.appointmentId
+              ? must(db.appointments, input.appointmentId, "Appointment")
+              : undefined;
+            if (appt && appt.patientId !== patient.id)
+              throw new ApiError("validation", "That appointment belongs to another patient");
+            if (appt && appt.providerId !== providerIdOf(db, actor))
+              throw new ApiError("forbidden", "That appointment is on another provider's schedule");
+
+            const forms = db.intakes
+              .filter((f) => f.patientId === patient.id && f.status === "submitted")
+              .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+            const intake =
+              (appt && forms.find((f) => f.appointmentId === appt.id)) ||
+              forms.find((f) => !f.appointmentId) ||
+              forms[0] ||
+              null;
+            const docs = db.documents.filter((d) => d.patientId === patient.id && !d.deletedAt);
+            const extractions = db.extractions.filter((e) =>
+              docs.some((d) => d.id === e.documentId),
+            );
+            const fileNames = Object.fromEntries(docs.map((d) => [d.id, d.fileName]));
+            const summary = buildPatientSummary({ extractions, intake, fileNames });
+            const draft = buildNoteDraft({
+              patient,
+              appointmentId: appt?.id,
+              appointmentReason: appt?.reason,
+              summary,
+              intake,
+              documents: extractions.map((e) => ({
+                documentId: e.documentId,
+                kind: e.documentKind,
+                summary: e.summary,
+                source: [...e.labResults, ...e.medications, ...e.diagnoses, ...e.recommendations][0]
+                  ?.source,
+              })),
+              now: stamp(),
+            });
+            for (const d of docs.filter((x) => x.status !== "processed"))
+              draft.missingInformation.push(
+                d.status === "failed"
+                  ? `${d.fileName} could not be read by the AI. Review it manually`
+                  : `${d.fileName} has not been processed yet`,
+              );
+            audit(db, {
+              action: "ai.draft.generated",
+              entityType: "patient",
+              entityId: patient.id,
+              summary: `AI note draft generated from ${extractions.length} document${extractions.length === 1 ? "" : "s"}${intake ? " and the intake form" : ""} (${draft.sources.length} sources)`,
+            });
+            return draft;
+          }),
         ),
     },
   };

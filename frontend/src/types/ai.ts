@@ -13,6 +13,10 @@ export const ExtractionResultSchema = z.object({
   generatedAt: IsoDateTimeSchema,
   /** Always true: AI output is a draft until a provider approves it. */
   isDraft: z.literal(true).default(true),
+  /** What the mock AI recognised, e.g. "Lab report". */
+  documentKind: z.string().default("Document"),
+  /** One plain-language sentence describing the document. */
+  summary: z.string().default(""),
   demographicsHints: z
     .array(z.object({ field: z.string(), value: z.string(), ...extracted }))
     .default([]),
@@ -42,10 +46,13 @@ export const ExtractionResultSchema = z.object({
         value: z.string(),
         unit: z.string().optional(),
         flag: z.string().optional(),
+        referenceRange: z.string().optional(),
         ...extracted,
       }),
     )
     .default([]),
+  /** Advice the document itself gives (e.g. "repeat panel in 3 months"). Quoted, never invented. */
+  recommendations: z.array(z.object({ text: z.string(), ...extracted })).default([]),
   missingInformation: z.array(z.string()).default([]),
 });
 export type ExtractionResult = z.infer<typeof ExtractionResultSchema>;

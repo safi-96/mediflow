@@ -11,6 +11,15 @@ export function useDocuments(patientId: string | undefined) {
     queryKey: qk.documents.list(patientId ?? ""),
     queryFn: () => api.documents.list(patientId!),
     enabled: !!patientId,
+    // While the AI is reading a document (or is about to), keep checking so the chip updates by itself.
+    refetchInterval: (q) =>
+      q.state.data?.some(
+        (d) =>
+          d.status === "processing" ||
+          (d.status === "uploaded" && Date.now() - Date.parse(d.uploadedAt) < 15_000),
+      )
+        ? 800
+        : false,
   });
 }
 export function useDocument(id: string | undefined) {

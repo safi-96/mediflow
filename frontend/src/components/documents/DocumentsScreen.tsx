@@ -106,7 +106,7 @@ export function DocumentsScreen() {
               />
             </Card>
           ) : (
-            <DocumentList documents={shown} canDelete />
+            <DocumentList documents={shown} canDelete patientView />
           )}
         </section>
       </div>

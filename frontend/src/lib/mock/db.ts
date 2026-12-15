@@ -1,5 +1,6 @@
 import type {
   Allergy,
+  ExtractionResult,
   Appointment,
   AuditLog,
   ClinicalNote,
@@ -30,6 +31,8 @@ export interface Db {
   appointments: Appointment[];
   documents: PatientDocument[];
   intakes: IntakeForm[];
+  /** AI extraction output, one per processed document (a DRAFT until a provider reviews it). */
+  extractions: ExtractionResult[];
   encounters: Encounter[];
   notes: ClinicalNote[];
   diagnoses: Diagnosis[];

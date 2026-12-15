@@ -83,6 +83,7 @@ export function createMockStore(opts: MockStoreOptions = {}): MockStore {
         if (parsed.version === DB_VERSION) {
           // Collections added after a user's data was saved start empty instead of wiping their demo data.
           parsed.intakes ??= [];
+          parsed.extractions ??= [];
           return (db = parsed);
         }
       }

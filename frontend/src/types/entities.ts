@@ -142,6 +142,8 @@ export const PatientDocumentSchema = z.object({
   processedAt: IsoDateTimeSchema.optional(),
   /** Plain text extracted from the file (used for AI source references). */
   extractedText: z.string().optional(),
+  /** Why AI processing failed, when status is "failed". */
+  processingError: z.string().optional(),
   deletedAt: IsoDateTimeSchema.optional(),
 });
 export type PatientDocument = z.infer<typeof PatientDocumentSchema>;
@@ -228,9 +230,14 @@ export type Encounter = z.infer<typeof EncounterSchema>;
 // ------------------------------------------------------------- clinical_notes
 /** Pointer from a note/AI claim back to the document text it came from. */
 export const SourceRefSchema = z.object({
+  /** Id of the uploaded document, or of the intake form when `kind` is "intake". */
   documentId: IdSchema,
+  kind: z.enum(["document", "intake"]).default("document"),
   page: z.number().int().positive().optional(),
+  /** Exact text from the source, so the UI can find and highlight it. */
   snippet: z.string(),
+  /** Short human name, e.g. "Lab report" (the UI falls back to the file name). */
+  label: z.string().optional(),
 });
 export type SourceRef = z.infer<typeof SourceRefSchema>;
 
@@ -256,8 +263,13 @@ export const ClinicalNoteSchema = z.object({
       plan: z.string(),
     })
     .optional(),
+  /** Claims in the SOAP text cite these by position: "[1]" is sources[0]. */
   sources: z.array(SourceRefSchema).default([]),
   missingInformation: z.array(z.string()).default([]),
+  /** Items from `missingInformation` the provider has ticked off. */
+  missingResolved: z.array(z.string()).default([]),
+  /** Set on an amendment: the approved version this one replaces once approved. */
+  supersedes: IdSchema.optional(),
   approvedBy: IdSchema.optional(),
   approvedAt: IsoDateTimeSchema.optional(),
   ...timestamps,

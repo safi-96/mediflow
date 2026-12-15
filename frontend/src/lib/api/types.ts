@@ -104,6 +104,8 @@ export interface NoteContentPatch {
   assessment?: string;
   plan?: string;
   missingInformation?: string[];
+  /** Items of `missingInformation` the provider has ticked off. */
+  missingResolved?: string[];
 }
 
 /** CRUD-ish group shared by diagnoses / medications / allergies (no hard delete: set status instead). */
@@ -171,6 +173,11 @@ export interface ApiClient {
     get(id: string): Promise<Encounter>;
     create(input: EncounterCreate): Promise<Encounter>;
     finish(id: string): Promise<Encounter>;
+    /**
+     * The encounter a note belongs to: the one for this appointment (or an open ad-hoc one for the
+     * patient), created if needed. Providers only.
+     */
+    ensure(input: { patientId: string; appointmentId?: string }): Promise<Encounter>;
   };
   notes: {
     listByEncounter(encounterId: string): Promise<ClinicalNote[]>;
@@ -181,6 +188,10 @@ export interface ApiClient {
     update(id: string, patch: NoteContentPatch): Promise<ClinicalNote>;
     /** Provider approval. Only providers; the note becomes immutable. */
     approve(id: string): Promise<ClinicalNote>;
+    /** "I reviewed it": moves an unchanged AI draft to provider_edited. Needed before approval. */
+    markEdited(id: string): Promise<ClinicalNote>;
+    /** Start a new version of an APPROVED note. The approved version stays in the record until the new one is approved. */
+    amend(id: string): Promise<ClinicalNote>;
   };
   clinical: {
     diagnoses: ClinicalListApi<Diagnosis, DiagnosisCreate, Diagnosis["status"]>;
@@ -229,6 +240,10 @@ export interface ApiClient {
   ai: {
     /** Extract structured info from an uploaded document. Result is a DRAFT, never an approved record. */
     processDocument(documentId: string): Promise<ExtractionResult>;
+    /** Stored extraction for one document (the patient who owns it, or a provider). Null if not processed. */
+    getExtraction(documentId: string): Promise<ExtractionResult | null>;
+    /** All extractions for a patient's documents. Providers only; the read is audited. */
+    listExtractions(patientId: string): Promise<ExtractionResult[]>;
     /** Generate a SOAP-style note draft (status ai_draft). Needs provider review + approval. */
     generateNoteDraft(input: { patientId: string; appointmentId?: string }): Promise<NoteDraft>;
   };

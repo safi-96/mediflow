@@ -64,6 +64,7 @@ export function useNote(id: string | undefined) {
     queryKey: qk.notes.detail(id ?? ""),
     queryFn: () => api.notes.get(id!),
     enabled: !!id,
+    refetchOnWindowFocus: false, // opening a note is an audited read
   });
 }
 export const useCreateNote = () =>
@@ -75,6 +76,10 @@ export const useUpdateNote = () =>
   );
 export const useApproveNote = () =>
   useApiMutation((id: string) => api.notes.approve(id), [qk.notes.all]);
+export const useMarkNoteEdited = () =>
+  useApiMutation((id: string) => api.notes.markEdited(id), [qk.notes.all]);
+export const useAmendNote = () =>
+  useApiMutation((id: string) => api.notes.amend(id), [qk.notes.all]);
 
 // ------------------------------------------------------------ diagnoses / medications / allergies / vitals
 export function useDiagnoses(patientId: string | undefined) {

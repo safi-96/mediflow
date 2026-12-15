@@ -6,7 +6,9 @@ import {
   ChevronDown,
   ClipboardList,
   FileText,
+  NotebookText,
   Pencil,
+  Sparkles,
   UserRound,
   UserRoundX,
 } from "lucide-react";
@@ -28,6 +30,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { AiSummaryPanel } from "@/components/ai/AiSummaryPanel";
+import { PatientNotesPanel } from "@/components/notes/PatientNotesPanel";
 import { PatientDocumentsPanel } from "@/components/documents/PatientDocumentsPanel";
 import { PatientIntakePanel } from "@/components/intake/PatientIntakePanel";
 import { isApiError } from "@/lib/api";
@@ -55,9 +59,14 @@ export function PatientDetailScreen() {
   const base = role === "provider" ? "/provider/patients" : "/reception/patients";
   const showIntake = can("intake.view");
   const showDocs = can("document.view_patient");
+  const showAi = can("ai.view_summary");
+  const showNotes = can("clinical.view");
   const requested = useSearchParams().get("tab");
   const [tab, setTab] = useState<string>(
-    (requested === "intake" && showIntake) || (requested === "documents" && showDocs)
+    (requested === "intake" && showIntake) ||
+      (requested === "documents" && showDocs) ||
+      (requested === "ai" && showAi) ||
+      (requested === "notes" && showNotes)
       ? requested
       : "overview",
   );
@@ -204,13 +213,25 @@ export function PatientDetailScreen() {
         }
       />
 
-      {showIntake || showDocs ? (
+      {showIntake || showDocs || showAi || showNotes ? (
         <Tabs value={tab} onValueChange={(v) => setTab(String(v))} className="gap-5">
-          <TabsList className="h-11 rounded-xl border bg-white/70 p-1 backdrop-blur">
+          <TabsList className="h-11 max-w-full justify-start overflow-x-auto rounded-xl border bg-white/70 p-1 backdrop-blur [scrollbar-width:none]">
             <TabsTrigger value="overview" className={TAB_CLASS}>
               <UserRound aria-hidden />
               Overview
             </TabsTrigger>
+            {showAi && (
+              <TabsTrigger value="ai" className={TAB_CLASS}>
+                <Sparkles aria-hidden />
+                AI summary
+              </TabsTrigger>
+            )}
+            {showNotes && (
+              <TabsTrigger value="notes" className={TAB_CLASS}>
+                <NotebookText aria-hidden />
+                Notes
+              </TabsTrigger>
+            )}
             {showIntake && (
               <TabsTrigger value="intake" className={TAB_CLASS}>
                 <ClipboardList aria-hidden />
@@ -225,6 +246,16 @@ export function PatientDetailScreen() {
             )}
           </TabsList>
           <TabsContent value="overview">{overview}</TabsContent>
+          {showAi && (
+            <TabsContent value="ai">
+              <AiSummaryPanel patientId={patient.id} />
+            </TabsContent>
+          )}
+          {showNotes && (
+            <TabsContent value="notes">
+              <PatientNotesPanel patientId={patient.id} />
+            </TabsContent>
+          )}
           {showIntake && (
             <TabsContent value="intake">
               <PatientIntakePanel patientId={patient.id} />
