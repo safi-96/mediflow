@@ -1,5 +1,5 @@
-import { NavPlaceholder } from "@/components/layout/NavPlaceholder";
+import { PatientsListScreen } from "@/components/patients/PatientsListScreen";
 
 export default function Page() {
-  return <NavPlaceholder href="/reception/patients" />;
+  return <PatientsListScreen />;
 }

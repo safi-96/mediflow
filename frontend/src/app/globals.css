@@ -9,7 +9,7 @@
   --color-foreground: var(--foreground);
   --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-geist-mono);
-  --font-heading: var(--font-sans);
+  --font-heading: var(--font-sora), var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -48,41 +48,57 @@
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
+/* ------------------------------------------------------------------------------------------------
+ * MediFlow design system: "midnight clinical aurora".
+ * Light, airy workspace + deep midnight navigation, with teal -> cyan -> indigo light as the accent.
+ * Text/background pairs target WCAG AA (>= 4.5:1). Decorative glows never carry meaning.
+ * ---------------------------------------------------------------------------------------------- */
 :root {
-  /* MediFlow: calm teal/blue medical palette. Text/background pairs target WCAG AA (>= 4.5:1). */
   color-scheme: light;
-  --background: oklch(0.985 0.004 205);
-  --foreground: oklch(0.2 0.025 235);
+  --background: oklch(0.972 0.012 225);
+  --foreground: oklch(0.2 0.045 262);
   --card: oklch(1 0 0);
-  --card-foreground: oklch(0.2 0.025 235);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.2 0.025 235);
-  --primary: oklch(0.5 0.095 190);
+  --card-foreground: oklch(0.2 0.045 262);
+  --popover: oklch(0.995 0.003 225);
+  --popover-foreground: oklch(0.2 0.045 262);
+  --primary: oklch(0.5 0.1 192);
   --primary-foreground: oklch(0.99 0 0);
-  --secondary: oklch(0.955 0.02 215);
-  --secondary-foreground: oklch(0.3 0.06 225);
-  --muted: oklch(0.965 0.008 215);
-  --muted-foreground: oklch(0.45 0.025 235);
-  --accent: oklch(0.945 0.035 190);
-  --accent-foreground: oklch(0.3 0.07 195);
+  --secondary: oklch(0.95 0.022 235);
+  --secondary-foreground: oklch(0.3 0.07 250);
+  --muted: oklch(0.955 0.014 230);
+  --muted-foreground: oklch(0.44 0.035 255);
+  --accent: oklch(0.945 0.045 195);
+  --accent-foreground: oklch(0.3 0.085 205);
   --destructive: oklch(0.53 0.2 27);
-  --border: oklch(0.915 0.012 215);
-  --input: oklch(0.88 0.015 215);
-  --ring: oklch(0.6 0.1 195);
-  --chart-1: oklch(0.5 0.095 190);
-  --chart-2: oklch(0.55 0.12 240);
-  --chart-3: oklch(0.65 0.1 160);
-  --chart-4: oklch(0.7 0.12 85);
-  --chart-5: oklch(0.55 0.15 300);
-  --radius: 0.625rem;
-  --sidebar: oklch(1 0 0);
-  --sidebar-foreground: oklch(0.25 0.025 235);
-  --sidebar-primary: oklch(0.5 0.095 190);
-  --sidebar-primary-foreground: oklch(0.99 0 0);
-  --sidebar-accent: oklch(0.945 0.035 190);
-  --sidebar-accent-foreground: oklch(0.3 0.07 195);
-  --sidebar-border: oklch(0.915 0.012 215);
-  --sidebar-ring: oklch(0.6 0.1 195);
+  --border: oklch(0.905 0.017 232);
+  --input: oklch(0.87 0.022 235);
+  --ring: oklch(0.64 0.13 200);
+  --chart-1: oklch(0.5 0.1 192);
+  --chart-2: oklch(0.55 0.15 262);
+  --chart-3: oklch(0.65 0.12 160);
+  --chart-4: oklch(0.72 0.13 85);
+  --chart-5: oklch(0.58 0.18 305);
+  --radius: 0.75rem;
+
+  /* midnight navigation */
+  --sidebar: oklch(0.175 0.05 265);
+  --sidebar-foreground: oklch(0.9 0.015 235);
+  --sidebar-primary: oklch(0.74 0.13 195);
+  --sidebar-primary-foreground: oklch(0.18 0.05 265);
+  --sidebar-accent: oklch(1 0 0 / 0.09);
+  --sidebar-accent-foreground: oklch(1 0 0);
+  --sidebar-border: oklch(1 0 0 / 0.09);
+  --sidebar-ring: oklch(0.74 0.13 195);
+
+  /* brand light (decorative) */
+  --glow-teal: oklch(0.76 0.14 192);
+  --glow-cyan: oklch(0.78 0.11 220);
+  --glow-indigo: oklch(0.62 0.19 272);
+  --glow-violet: oklch(0.66 0.2 305);
+  /* brand gradient for filled controls (white text on it stays >= 4.5:1) */
+  --brand-from: oklch(0.5 0.105 192);
+  --brand-to: oklch(0.46 0.16 258);
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .dark {
@@ -123,10 +139,321 @@
   * {
     @apply border-border outline-ring/50;
   }
-  body {
-    @apply bg-background text-foreground;
-  }
   html {
     @apply font-sans;
+    scroll-behavior: smooth;
+  }
+  body {
+    @apply bg-background text-foreground;
+    /* soft colour wash so the workspace never looks flat */
+    background-image:
+      radial-gradient(60rem 36rem at 8% -10%, oklch(0.9 0.07 195 / 0.55), transparent 60%),
+      radial-gradient(52rem 32rem at 100% 0%, oklch(0.9 0.06 272 / 0.45), transparent 60%);
+    background-attachment: fixed;
+  }
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-heading);
+    letter-spacing: -0.02em;
+  }
+  ::selection {
+    background: oklch(0.8 0.1 195 / 0.45);
+  }
+}
+
+/* ------------------------------------------------------------------ reusable surfaces & effects */
+@layer components {
+  /* frosted light panel */
+  .glass {
+    background: color-mix(in oklch, var(--card) 74%, transparent);
+    -webkit-backdrop-filter: blur(18px) saturate(1.5);
+    backdrop-filter: blur(18px) saturate(1.5);
+    border: 1px solid oklch(1 0 0 / 0.7);
+    box-shadow:
+      0 1px 0 oklch(1 0 0 / 0.8) inset,
+      0 10px 30px -12px oklch(0.3 0.08 262 / 0.18);
+  }
+  /* frosted panel on dark backgrounds */
+  .glass-dark {
+    background: oklch(1 0 0 / 0.06);
+    -webkit-backdrop-filter: blur(18px) saturate(1.4);
+    backdrop-filter: blur(18px) saturate(1.4);
+    border: 1px solid oklch(1 0 0 / 0.13);
+    box-shadow:
+      0 1px 0 oklch(1 0 0 / 0.1) inset,
+      0 24px 48px -24px oklch(0 0 0 / 0.6);
+  }
+  /* deep midnight hero with drifting light */
+  .bg-aurora {
+    background-color: oklch(0.16 0.05 268);
+    background-image:
+      radial-gradient(46rem 30rem at 15% 10%, oklch(0.55 0.13 192 / 0.55), transparent 62%),
+      radial-gradient(40rem 28rem at 85% 0%, oklch(0.5 0.2 272 / 0.55), transparent 60%),
+      radial-gradient(36rem 26rem at 70% 100%, oklch(0.5 0.2 305 / 0.35), transparent 60%);
+    color: oklch(0.96 0.01 235);
+  }
+  .bg-grid {
+    background-image:
+      linear-gradient(oklch(1 0 0 / 0.05) 1px, transparent 1px),
+      linear-gradient(90deg, oklch(1 0 0 / 0.05) 1px, transparent 1px);
+    background-size: 44px 44px;
+    mask-image: radial-gradient(ellipse at 50% 30%, black 30%, transparent 75%);
+    -webkit-mask-image: radial-gradient(ellipse at 50% 30%, black 30%, transparent 75%);
+  }
+  .bg-brand {
+    background-image: linear-gradient(135deg, var(--brand-from), var(--brand-to));
+  }
+  .gradient-text {
+    background-image: linear-gradient(
+      100deg,
+      var(--glow-teal),
+      var(--glow-cyan) 40%,
+      var(--glow-violet)
+    );
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    background-size: 200% 100%;
+    animation: gradient-pan 8s ease-in-out infinite alternate;
+  }
+  .gradient-text-dark {
+    background-image: linear-gradient(100deg, var(--brand-from), var(--brand-to));
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  /* hairline gradient border (works on any radius) */
+  .gradient-border {
+    position: relative;
+  }
+  .gradient-border::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    padding: 1px;
+    border-radius: inherit;
+    background: linear-gradient(
+      135deg,
+      oklch(0.8 0.12 195 / 0.7),
+      oklch(0.7 0.05 250 / 0.15) 40%,
+      oklch(0.65 0.2 290 / 0.6)
+    );
+    -webkit-mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask:
+      linear-gradient(#000 0 0) content-box exclude,
+      linear-gradient(#000 0 0);
+    mask-composite: exclude;
+    pointer-events: none;
+  }
+  /* cursor-following glow, driven by --mx / --my from <Spotlight> */
+  .spotlight {
+    position: relative;
+    isolation: isolate;
+  }
+  .spotlight::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: radial-gradient(
+      420px circle at var(--mx, 50%) var(--my, 0%),
+      oklch(0.8 0.12 195 / 0.16),
+      transparent 60%
+    );
+    opacity: 0;
+    transition: opacity 0.35s ease;
+    pointer-events: none;
+    z-index: -1;
+  }
+  .spotlight:hover::after,
+  .spotlight:focus-within::after {
+    opacity: 1;
+  }
+  .lift {
+    transition:
+      transform 0.35s var(--ease-out-expo),
+      box-shadow 0.35s var(--ease-out-expo);
+  }
+  .lift:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 18px 40px -18px oklch(0.4 0.12 250 / 0.35);
+  }
+  .soft-shadow {
+    box-shadow:
+      0 1px 2px oklch(0.3 0.06 262 / 0.06),
+      0 12px 32px -16px oklch(0.3 0.08 262 / 0.2);
+  }
+  .glow-ring {
+    box-shadow:
+      0 0 0 1px oklch(0.8 0.12 195 / 0.35),
+      0 0 28px -4px oklch(0.75 0.14 195 / 0.55);
+  }
+  /* sweep of light across a button on hover */
+  .shine {
+    position: relative;
+    overflow: hidden;
+  }
+  .shine::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(105deg, transparent 35%, oklch(1 0 0 / 0.35) 50%, transparent 65%);
+    transform: translateX(-120%);
+    transition: transform 0.7s var(--ease-out-expo);
+    pointer-events: none;
+  }
+  .shine:hover::after {
+    transform: translateX(120%);
+  }
+}
+
+/* ------------------------------------------------------------------------------------ motion */
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes float {
+  0%,
+  100% {
+    transform: translateY(0) rotate(var(--r, 0deg));
+  }
+  50% {
+    transform: translateY(-12px) rotate(var(--r, 0deg));
+  }
+}
+@keyframes drift {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(3%, -4%, 0) scale(1.08);
+  }
+}
+@keyframes gradient-pan {
+  from {
+    background-position: 0% 50%;
+  }
+  to {
+    background-position: 100% 50%;
+  }
+}
+@keyframes pulse-dot {
+  0% {
+    box-shadow: 0 0 0 0 oklch(0.75 0.15 190 / 0.6);
+  }
+  100% {
+    box-shadow: 0 0 0 10px oklch(0.75 0.15 190 / 0);
+  }
+}
+@keyframes ecg-sweep {
+  from {
+    -webkit-mask-position: -82% 0;
+    mask-position: -82% 0;
+  }
+  to {
+    -webkit-mask-position: 182% 0;
+    mask-position: 182% 0;
+  }
+}
+@keyframes shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+@keyframes reveal-in {
+  from {
+    opacity: 0;
+    transform: translateY(28px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@layer utilities {
+  .animate-fade-up {
+    animation: fade-up 0.7s var(--ease-out-expo) both;
+    animation-delay: calc(var(--i, 0) * 80ms);
+  }
+  .animate-float {
+    animation: float 7s ease-in-out infinite;
+    animation-delay: calc(var(--i, 0) * -1.6s);
+  }
+  .animate-drift {
+    animation: drift 16s ease-in-out infinite;
+  }
+  .animate-pulse-dot {
+    animation: pulse-dot 1.8s ease-out infinite;
+  }
+}
+
+/* live-monitor ECG: a 45%-wide window (fading in toward its head) slides across the line; everything it has
+   passed is masked out again, so only the freshest part of the trace is ever visible */
+.ecg-sweep {
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 82%, transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0%, #000 82%, transparent 100%);
+  -webkit-mask-size: 45% 100%;
+  mask-size: 45% 100%;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  animation: ecg-sweep 7s linear infinite;
+}
+
+/* shimmering skeletons instead of the stock grey pulse */
+[data-slot="skeleton"] {
+  background-color: var(--muted);
+  background-image: linear-gradient(
+    100deg,
+    transparent 20%,
+    oklch(1 0 0 / 0.75) 50%,
+    transparent 80%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.6s linear infinite;
+}
+
+/* scroll-triggered reveal: pure CSS where supported, plain visible content everywhere else */
+@supports (animation-timeline: view()) {
+  .reveal {
+    animation: reveal-in linear both;
+    animation-timeline: view();
+    animation-range: entry 0% entry 40%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    animation-delay: 0ms !important;
+    transition-duration: 0.01ms !important;
+  }
+  .reveal {
+    animation: none;
+  }
+  .ecg-sweep {
+    -webkit-mask-image: none;
+    mask-image: none;
+    animation: none;
   }
 }

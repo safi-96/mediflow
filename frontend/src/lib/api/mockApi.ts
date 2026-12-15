@@ -38,6 +38,7 @@ import {
 import type { Db } from "@/lib/mock/db";
 import { newId } from "@/lib/mock/ids";
 import { mockStore, type MockStore } from "@/lib/mock/store";
+import { can, type Permission } from "@/lib/rbac";
 import { ApiError } from "./errors";
 import type { ApiClient, ClinicalListApi, Page } from "./types";
 
@@ -89,6 +90,34 @@ function paginate<T>(items: T[], page = 1, pageSize = 20): Page<T> {
 const fullName = (p: Patient) => `${p.name.given.join(" ")} ${p.name.family}`;
 const contains = (haystack: string, needle: string) =>
   haystack.toLowerCase().includes(needle.toLowerCase());
+/** Optional patient fields a caller may clear by passing `undefined`. */
+const CLEARABLE_PATIENT_FIELDS = ["preferredLanguage", "address", "emergencyContact"] as const;
+const digitsOnly = (v: string) => v.replace(/\D/g, "");
+
+/**
+ * Patient search: every word typed must match the name, email, MRN or birth date, or (when it has
+ * 3+ digits) the digits of a phone number, so "555 0102" finds "555-0102".
+ */
+function matchesPatientSearch(p: Patient, needle: string): boolean {
+  const text = [
+    fullName(p),
+    p.name.family,
+    p.birthDate ?? "",
+    ...p.identifier.map((i) => i.value),
+    ...p.telecom.filter((t) => t.system === "email").map((t) => t.value),
+  ].join(" ");
+  const phones = p.telecom.filter((t) => t.system !== "email").map((t) => digitsOnly(t.value));
+  const tokens = needle.split(/\s+/).filter(Boolean);
+  const wholeDigits = digitsOnly(needle);
+  // "555 0102" is one phone number typed with a space, so also try the whole input as digits.
+  if (wholeDigits.length >= 3 && /^[\d\s().+-]+$/.test(needle))
+    if (phones.some((ph) => ph.includes(wholeDigits))) return true;
+  return tokens.every((t) => {
+    if (contains(text, t)) return true;
+    const d = digitsOnly(t);
+    return d.length >= 3 && phones.some((ph) => ph.includes(d));
+  });
+}
 
 const APPOINTMENT_TRANSITIONS: Record<AppointmentStatus, AppointmentStatus[]> = {
   requested: ["booked", "cancelled"],
@@ -139,6 +168,17 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
   };
   const audit = (db: Db, input: AuditInput) => recordAudit(db, actorFromSession(db), input, now());
   const stamp = () => now().toISOString();
+
+  /** Logged in AND the role holds `permission` (same matrix the UI uses, see lib/rbac). */
+  const requirePermission = (db: Db, permission: Permission, message?: string): Actor => {
+    const a = requireActor(db);
+    if (!a.role || !can(a.role, permission))
+      throw new ApiError("forbidden", message ?? "You do not have permission to do that");
+    return a;
+  };
+  /** The patient record that belongs to the logged-in patient user, if any. */
+  const ownPatientId = (db: Db): string | undefined =>
+    db.users.find((u) => u.id === db.session?.userId)?.patientId;
 
   function notify(
     db: Db,
@@ -396,19 +436,15 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
       list: (q = {}) =>
         run(() =>
           store.query((db) => {
+            const a = actorFromSession(db);
+            if (!a) throw new ApiError("unauthorized", "You must be logged in");
+            if (!a.role || !can(a.role, "patient.search"))
+              throw new ApiError("forbidden", "You do not have permission to search patients");
             const needle = q.search?.trim();
             const items = db.patients
               .filter((p) => !q.status || p.status === q.status)
-              .filter((p) => {
-                if (!needle) return true;
-                const hay = [
-                  fullName(p),
-                  p.birthDate ?? "",
-                  ...p.telecom.map((t) => t.value),
-                  ...p.identifier.map((i) => i.value),
-                ].join(" ");
-                return contains(hay, needle);
-              })
+              .filter((p) => !q.birthDate || p.birthDate === q.birthDate)
+              .filter((p) => !needle || matchesPatientSearch(p, needle))
               .sort(
                 (a, b) =>
                   a.name.family.localeCompare(b.name.family) ||
@@ -421,8 +457,13 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
       get: (id) =>
         run(() =>
           store.transact((db) => {
+            const a = requireActor(db);
+            const isOwn = a.role === "patient" && ownPatientId(db) === id;
+            if (!isOwn && !(a.role && can(a.role, "patient.view_any")))
+              throw new ApiError("forbidden", "You can only view your own record");
             const p = must(db.patients, id, "Patient");
-            if (actorFromSession(db))
+            // Patients opening their own record is not an access event worth auditing.
+            if (!isOwn)
               audit(db, {
                 action: "patient.viewed",
                 entityType: "patient",
@@ -436,7 +477,11 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
       create: (input) =>
         run(() =>
           store.transact((db) => {
-            requireActor(db);
+            requirePermission(
+              db,
+              "patient.register",
+              "Only front-desk staff can register patients",
+            );
             const data = parse(PatientCreateSchema, input);
             const ts = stamp();
             const p: Patient = {
@@ -462,12 +507,26 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
       update: (id, patch) =>
         run(() =>
           store.transact((db) => {
-            requireActor(db);
+            const a = requireActor(db);
+            const isOwn = a.role === "patient" && ownPatientId(db) === id;
+            const isStaff = !!a.role && can(a.role, "patient.edit_demographics");
+            if (!isOwn && !isStaff)
+              throw new ApiError("forbidden", "You can only edit your own profile");
+            if (isOwn && patch.status !== undefined)
+              throw new ApiError("forbidden", "Only staff can change a patient's status");
             const p = must(db.patients, id, "Patient");
             const before = structuredClone(p);
-            Object.assign(p, onlyProvided(parse(PatientUpdateSchema, patch), patch), {
-              updatedAt: stamp(),
-            });
+            const data = onlyProvided(parse(PatientUpdateSchema, patch), patch);
+            Object.assign(p, data, { updatedAt: stamp() });
+            // Optional fields are cleared by sending the key with `undefined`.
+            for (const key of CLEARABLE_PATIENT_FIELDS)
+              if (key in patch && patch[key] === undefined) delete p[key];
+            // The signed-in account's display name follows the patient's name.
+            const owner = p.userId ? db.users.find((u) => u.id === p.userId) : undefined;
+            if (owner && data.name) {
+              owner.displayName = fullName(p);
+              owner.updatedAt = stamp();
+            }
             const diff = changedFields(before, p);
             audit(db, {
               action: "patient.updated",
@@ -483,9 +542,10 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
       setStatus: (id, status) =>
         run(() =>
           store.transact((db) => {
-            requireActor(db);
+            requirePermission(db, "patient.change_status", "Only staff can change patient status");
             const p = must(db.patients, id, "Patient");
             const prev = p.status;
+            if (prev === status) return p;
             p.status = status;
             p.updatedAt = stamp();
             audit(db, {
@@ -496,6 +556,22 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
               before: { status: prev },
               after: { status },
             });
+            // Inactive/archived patients cannot sign in; reactivating restores sign-in.
+            const owner = p.userId ? db.users.find((u) => u.id === p.userId) : undefined;
+            const accountStatus = status === "active" ? "active" : "inactive";
+            if (owner && owner.status !== accountStatus) {
+              const prevAccount = owner.status;
+              owner.status = accountStatus;
+              owner.updatedAt = stamp();
+              audit(db, {
+                action: "user.status_changed",
+                entityType: "user",
+                entityId: owner.id,
+                summary: `Account ${prevAccount} -> ${accountStatus} (patient status change)`,
+                before: { status: prevAccount },
+                after: { status: accountStatus },
+              });
+            }
             return p;
           }),
         ),

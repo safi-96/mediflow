@@ -96,10 +96,10 @@ describe("mutations require login and are audited", () => {
       after: { preferredLanguage: "French" },
     });
     await api.patients.setStatus("pat_01", "inactive");
-    expect(lastAudit()).toMatchObject({
-      action: "patient.status_changed",
-      after: { status: "inactive" },
-    });
+    const entry = store.query((db) =>
+      db.auditLogs.findLast((a) => a.action === "patient.status_changed"),
+    );
+    expect(entry).toMatchObject({ entityId: "pat_01", after: { status: "inactive" } });
   });
 
   it("a failed mutation leaves no audit entry behind", async () => {
@@ -128,6 +128,28 @@ describe("mutations require login and are audited", () => {
 });
 
 describe("patients search", () => {
+  beforeEach(async () => {
+    await api.auth.login({ email: "reception@example.com", password: "demo1234" });
+  });
+
+  it("matches phone digits however they are typed, any word order, and filters by birth date", async () => {
+    expect((await api.patients.list({ search: "5550102" })).items.map((p) => p.id)).toEqual([
+      "pat_02",
+    ]);
+    expect((await api.patients.list({ search: "555 0102" })).items.map((p) => p.id)).toEqual([
+      "pat_02",
+    ]);
+    // "Jordan Ellis" is stored given/family; typing family first still finds it
+    expect((await api.patients.list({ search: "ellis jordan" })).items.map((p) => p.id)).toEqual([
+      "pat_01",
+    ]);
+    expect((await api.patients.list({ search: "zzzz" })).total).toBe(0);
+    const dob = (await api.patients.list({ search: "ellis" })).items[0].birthDate!;
+    const byDob = await api.patients.list({ birthDate: dob });
+    expect(byDob.items.every((p) => p.birthDate === dob)).toBe(true);
+    expect(byDob.items.map((p) => p.id)).toContain("pat_01");
+  });
+
   it("finds by name, phone and MRN, and filters by status", async () => {
     expect((await api.patients.list({ search: "ellis" })).items.map((p) => p.id)).toEqual([
       "pat_01",
@@ -313,5 +335,85 @@ describe("users", () => {
 describe("ai (placeholder)", () => {
   it("reports not_implemented until the mock AI step", async () => {
     expect((await code(api.ai.processDocument("doc_1")))?.code).toBe("not_implemented");
+  });
+});
+
+describe("patient access rules", () => {
+  const login = (email: string) => api.auth.login({ email, password: "demo1234" });
+
+  it("only front-desk staff can register patients", async () => {
+    const input = { name: { given: ["Test"], family: "Person" } };
+    await login("jordan.ellis@example.com");
+    expect((await code(api.patients.create(input)))?.code).toBe("forbidden");
+    await login("dr.chen@example.com");
+    expect((await code(api.patients.create(input)))?.code).toBe("forbidden");
+    await login("reception@example.com");
+    const p = await api.patients.create({ ...input, birthDate: "1990-01-02", gender: "female" });
+    expect(p.status).toBe("active");
+    expect(p.identifier[0].value).toMatch(/^MRN-/);
+    expect(lastAudit()).toMatchObject({ action: "patient.created", entityId: p.id });
+  });
+
+  it("a patient can edit only their own record and never their own status", async () => {
+    const me = await login("jordan.ellis@example.com");
+    expect(
+      (await api.patients.update(me.patientId!, { preferredLanguage: "Spanish" }))
+        .preferredLanguage,
+    ).toBe("Spanish");
+    expect((await code(api.patients.update("pat_02", { preferredLanguage: "x" })))?.code).toBe(
+      "forbidden",
+    );
+    expect((await code(api.patients.update(me.patientId!, { status: "archived" })))?.code).toBe(
+      "forbidden",
+    );
+    expect((await code(api.patients.setStatus(me.patientId!, "archived")))?.code).toBe("forbidden");
+    expect((await code(api.patients.get("pat_02")))?.code).toBe("forbidden");
+    expect((await code(api.patients.list()))?.code).toBe("forbidden");
+  });
+
+  it("does not audit a patient viewing their own record", async () => {
+    const me = await login("jordan.ellis@example.com");
+    const n = auditCount();
+    await api.patients.get(me.patientId!);
+    expect(auditCount()).toBe(n);
+  });
+
+  it("clears optional fields when sent as undefined, and keeps the account name in sync", async () => {
+    await login("reception@example.com");
+    const before = await api.patients.get("pat_01");
+    expect(before.address).toBeDefined();
+    const after = await api.patients.update("pat_01", {
+      address: undefined,
+      name: { given: ["Jordan"], family: "Ellis-Smith" },
+    });
+    expect(after.address).toBeUndefined();
+    expect(after.emergencyContact).toBeDefined(); // untouched
+    expect(lastAudit()).toMatchObject({
+      action: "patient.updated",
+      entityId: "pat_01",
+      before: { address: expect.anything() },
+    });
+    const user = store.query((db) => db.users.find((u) => u.id === before.userId)!);
+    expect(user.displayName).toBe("Jordan Ellis-Smith");
+  });
+
+  it("status change also locks/unlocks sign-in and audits both", async () => {
+    await login("reception@example.com");
+    await api.patients.setStatus("pat_01", "inactive");
+    const actions = store.query((db) => db.auditLogs.slice(-2).map((a) => a.action));
+    expect(actions).toEqual(["patient.status_changed", "user.status_changed"]);
+    await api.auth.logout();
+    expect((await code(login("jordan.ellis@example.com")))?.code).toBe("unauthorized");
+    await login("reception@example.com");
+    await api.patients.setStatus("pat_01", "active");
+    await api.auth.logout();
+    expect((await login("jordan.ellis@example.com")).role).toBe("patient");
+  });
+
+  it("setting the same status again is a no-op without an audit entry", async () => {
+    await login("reception@example.com");
+    const n = auditCount();
+    await api.patients.setStatus("pat_01", "active");
+    expect(auditCount()).toBe(n);
   });
 });

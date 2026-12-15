@@ -4,7 +4,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { Loader2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -48,14 +48,19 @@ export function RegisterForm() {
     defaultValues: { givenName: "", familyName: "", email: "", password: "", confirmPassword: "" },
   });
 
-  // After sign-up the new patient lands on their portal (demographics wizard comes in the next step).
+  // A brand-new patient goes straight to the demographics wizard. Anyone who was already signed in
+  // and just opened this page goes to their normal home instead.
+  const justRegistered = useRef(false);
   useEffect(() => {
-    if (user && role) router.replace(ROLE_HOME[role]);
+    if (!user || !role) return;
+    router.replace(justRegistered.current ? "/portal/demographics" : ROLE_HOME[role]);
+    justRegistered.current = false;
   }, [user, role, router]);
 
   async function onSubmit(v: RegisterValues) {
     setError(null);
     setSubmitting(true);
+    justRegistered.current = true;
     try {
       await register({
         givenName: v.givenName,
@@ -63,10 +68,11 @@ export function RegisterForm() {
         email: v.email,
         password: v.password,
       });
-      toast.success("Account created. Welcome to MediFlow!");
+      toast.success("Account created. Let's finish your profile.");
       // This page stays mounted (hidden) after navigating away, so clear typed values.
       form.reset();
     } catch (e) {
+      justRegistered.current = false;
       setError(isApiError(e) ? e.message : "Something went wrong. Please try again.");
     } finally {
       setSubmitting(false);
@@ -74,16 +80,16 @@ export function RegisterForm() {
   }
 
   return (
-    <Card className="w-full max-w-md">
+    <Card className="gradient-border w-full max-w-lg">
       <CardHeader>
-        <CardTitle className="text-xl">Create your patient account</CardTitle>
+        <CardTitle className="font-heading text-2xl">Create your patient account</CardTitle>
         <CardDescription>
           Demo only. Use made-up details, never real personal or health information.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">
         <Form {...form}>
-          <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-4" noValidate>
+          <form onSubmit={(e) => form.handleSubmit(onSubmit)(e)} className="space-y-4" noValidate>
             {error && (
               <p
                 role="alert"

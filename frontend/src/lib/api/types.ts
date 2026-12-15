@@ -46,8 +46,10 @@ export interface Page<T> {
 }
 
 export interface PatientQuery {
-  /** Matches name, phone, email, or MRN */
+  /** Every word must match name, email, MRN, birth date or phone digits */
   search?: string;
+  /** Exact date of birth, YYYY-MM-DD */
+  birthDate?: string;
   status?: PatientStatus;
   page?: number;
   pageSize?: number;

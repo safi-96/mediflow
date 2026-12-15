@@ -42,5 +42,14 @@ users, patients, providers, facilities, appointments, patient_documents, encount
 - Git: Claude may run git commands (init, status, diff, log, add, ...) but must NEVER run `git commit` (including `--amend`) or push. The user commits. End every task with a ready commit message (conventional-commit style) in a code block.
 - `Safi-PrimeTk Healthcare App.pdf` stays git-ignored.
 
+## UI/UX standard (applies to EVERY screen, every prompt, without being asked)
+The product must look and feel like a premium, futuristic SaaS built by an experienced design team, never a plain demo or generic template.
+- **Look:** midnight-navy + teal/cyan/indigo palette, tasteful gradients, subtle glassmorphism (blur, hairline borders, soft glow), strong type hierarchy (Sora headings + Geist body), generous spacing, consistent radius/shadows.
+- **Motion:** meaningful micro-interactions only: hover lift/spotlight on cards, button press + shine, staggered fade-up on page load, count-up numbers, smooth step/tab transitions, skeleton shimmer. Always honour `prefers-reduced-motion`.
+- **UX:** intuitive, fast, forgiving. Every screen needs loading, empty and error states that look designed, friendly validation messages, clear primary action, keyboard + screen-reader support, WCAG AA contrast.
+- **Responsive:** must work cleanly at 375px, tablet and desktop (no horizontal overflow).
+- **Reuse the design system** in `frontend/src/app/globals.css` and `frontend/src/components/ui-extras/` (Spotlight, Reveal, CountUp, Aurora, GlassPanel, Ecg...) instead of ad-hoc styling. New screens must match it.
+- Aesthetics never override usability: no clutter, no motion that blocks the task.
+
 ## Notes
 - Next.js here is a newer version than training data: check `frontend/node_modules/next/dist/docs/` before using unfamiliar APIs (see `frontend/AGENTS.md`).

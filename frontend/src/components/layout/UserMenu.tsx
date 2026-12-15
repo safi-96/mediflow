@@ -38,7 +38,7 @@ export function UserMenu() {
         className="flex items-center gap-2 rounded-full p-0.5 pr-1 outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 sm:pr-3"
       >
         <Avatar>
-          <AvatarFallback className="bg-primary text-xs font-semibold text-primary-foreground">
+          <AvatarFallback className="bg-brand text-xs font-semibold text-white">
             {initials(user.displayName)}
           </AvatarFallback>
         </Avatar>

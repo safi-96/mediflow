@@ -1,12 +1,13 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Loader2 } from "lucide-react";
+import { Loader2, ShieldCheck, Stethoscope, UserRound, Users, type LucideIcon } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
+import { IconTile, type IconTone } from "@/components/ui-extras";
 import { RoleBadge } from "@/components/layout/RoleBadge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -23,6 +24,7 @@ import { Separator } from "@/components/ui/separator";
 import { isApiError } from "@/lib/api";
 import { QUICK_LOGINS, useAuth } from "@/lib/auth";
 import { safeNextPath } from "@/lib/rbac";
+import type { Role } from "@/types";
 
 const LoginSchema = z.object({
   email: z.email("Enter a valid email address"),
@@ -32,6 +34,13 @@ type LoginValues = z.infer<typeof LoginSchema>;
 
 /** Demo only: the mock backend accepts any non-empty password for seeded accounts. */
 const DEMO_PASSWORD = "demo-password";
+
+const ROLE_VISUALS: Record<Role, { icon: LucideIcon; tone: IconTone }> = {
+  patient: { icon: UserRound, tone: "indigo" },
+  provider: { icon: Stethoscope, tone: "teal" },
+  receptionist: { icon: Users, tone: "violet" },
+  admin: { icon: ShieldCheck, tone: "emerald" },
+};
 
 export function LoginForm() {
   const { user, role, login } = useAuth();
@@ -69,9 +78,9 @@ export function LoginForm() {
   const busy = pending !== null || !!user;
 
   return (
-    <Card className="w-full max-w-md">
+    <Card className="gradient-border w-full max-w-lg">
       <CardHeader>
-        <CardTitle className="text-xl">Sign in</CardTitle>
+        <CardTitle className="font-heading text-2xl">Welcome back</CardTitle>
         <CardDescription>Welcome back. Use a demo account or your own email.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">
@@ -87,16 +96,19 @@ export function LoginForm() {
                 variant="outline"
                 disabled={busy}
                 onClick={() => attempt(q.email, DEMO_PASSWORD, q.email)}
-                className="h-auto flex-col items-start gap-1 px-3 py-2 text-left whitespace-normal"
+                className="group/tile lift h-auto items-start justify-start gap-3 rounded-2xl p-3 text-left whitespace-normal"
               >
-                <span className="flex w-full items-center justify-between gap-2">
-                  <RoleBadge role={q.role} />
-                  {pending === q.email && (
-                    <Loader2 className="size-4 animate-spin" aria-label="Signing in" />
-                  )}
+                <IconTile icon={ROLE_VISUALS[q.role].icon} tone={ROLE_VISUALS[q.role].tone} />
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="flex items-center justify-between gap-2">
+                    <RoleBadge role={q.role} />
+                    {pending === q.email && (
+                      <Loader2 className="size-4 animate-spin" aria-label="Signing in" />
+                    )}
+                  </span>
+                  <span className="mt-1 text-sm font-semibold">{q.name}</span>
+                  <span className="text-xs font-normal text-muted-foreground">{q.blurb}</span>
                 </span>
-                <span className="text-sm font-medium">{q.name}</span>
-                <span className="text-xs font-normal text-muted-foreground">{q.blurb}</span>
               </Button>
             ))}
           </div>

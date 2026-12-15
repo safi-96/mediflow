@@ -19,7 +19,13 @@ export function HeaderAuthButtons() {
   }
   return (
     <div className="flex items-center gap-2">
-      <Link href="/login" className={cn(buttonVariants({ variant: "ghost" }))}>
+      <Link
+        href="/login"
+        className={cn(
+          buttonVariants({ variant: "ghost" }),
+          "text-white hover:bg-white/10 hover:text-white",
+        )}
+      >
         Log in
       </Link>
       <Link href="/register" className={cn(buttonVariants())}>

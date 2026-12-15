@@ -1,5 +1,5 @@
-import { NavPlaceholder } from "@/components/layout/NavPlaceholder";
+import { ProfileScreen } from "@/components/patients/ProfileScreen";
 
 export default function Page() {
-  return <NavPlaceholder href="/portal/profile" />;
+  return <ProfileScreen />;
 }
