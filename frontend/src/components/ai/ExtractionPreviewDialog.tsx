@@ -110,8 +110,8 @@ export function ExtractionPreviewDialog({
                   )}
                   {x.medications.length > 0 && (
                     <Section icon={Pill} title="Medicines">
-                      {x.medications.map((m) => (
-                        <li key={m.name + (m.dose ?? "")}>
+                      {x.medications.map((m, i) => (
+                        <li key={i}>
                           <span className="font-medium">{m.name}</span>
                           {[m.dose, m.frequency].filter(Boolean).length > 0 && (
                             <span className="text-muted-foreground">
@@ -125,8 +125,8 @@ export function ExtractionPreviewDialog({
                   )}
                   {x.allergies.length > 0 && (
                     <Section icon={AlertTriangle} title="Allergies">
-                      {x.allergies.map((a) => (
-                        <li key={a.substance}>
+                      {x.allergies.map((a, i) => (
+                        <li key={i}>
                           <span className="font-medium">{a.substance}</span>
                           {a.reaction && (
                             <span className="text-muted-foreground"> — {a.reaction}</span>
@@ -137,15 +137,15 @@ export function ExtractionPreviewDialog({
                   )}
                   {x.diagnoses.length > 0 && (
                     <Section icon={Stethoscope} title="Health conditions mentioned">
-                      {x.diagnoses.map((d) => (
-                        <li key={d.coding.display}>{d.coding.display}</li>
+                      {x.diagnoses.map((d, i) => (
+                        <li key={i}>{d.coding.display}</li>
                       ))}
                     </Section>
                   )}
                   {x.vitals.length > 0 && (
                     <Section icon={HeartPulse} title="Measurements">
-                      {x.vitals.map((v) => (
-                        <li key={v.name}>
+                      {x.vitals.map((v, i) => (
+                        <li key={i}>
                           <span className="font-medium">{v.name}:</span> {v.value} {v.unit}
                         </li>
                       ))}
@@ -153,8 +153,8 @@ export function ExtractionPreviewDialog({
                   )}
                   {x.labResults.length > 0 && (
                     <Section icon={FlaskConical} title="Test results">
-                      {x.labResults.map((l) => (
-                        <li key={l.name} className="flex flex-wrap items-baseline gap-x-2">
+                      {x.labResults.map((l, i) => (
+                        <li key={i} className="flex flex-wrap items-baseline gap-x-2">
                           <span className="font-medium">{l.name}:</span>
                           <span>
                             {l.value} {l.unit}
@@ -170,15 +170,15 @@ export function ExtractionPreviewDialog({
                   )}
                   {x.recommendations.length > 0 && (
                     <Section icon={Lightbulb} title="What the document suggests">
-                      {x.recommendations.map((r) => (
-                        <li key={r.text}>{r.text}</li>
+                      {x.recommendations.map((r, i) => (
+                        <li key={i}>{r.text}</li>
                       ))}
                     </Section>
                   )}
                   {x.missingInformation.length > 0 && (
                     <Section icon={Activity} title="Needs a second look">
-                      {x.missingInformation.map((m) => (
-                        <li key={m} className="text-muted-foreground">
+                      {x.missingInformation.map((m, i) => (
+                        <li key={i} className="text-muted-foreground">
                           {m}
                         </li>
                       ))}

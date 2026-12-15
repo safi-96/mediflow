@@ -68,9 +68,10 @@ export function SourceViewerDialog({
 }) {
   const [showOriginal, setShowOriginal] = useState<PatientDocument | null>(null);
   const t = useSourceText(patientId, source);
+  const text = "text" in t ? t.text : "";
   const hit = useMemo(
-    () => (source && "text" in t && t.text ? splitAtSnippet(t.text, source.snippet) : null),
-    [source, t],
+    () => (source && text ? splitAtSnippet(text, source.snippet) : null),
+    [source, text],
   );
   const markRef = useRef<HTMLElement>(null);
   useEffect(() => {

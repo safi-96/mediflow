@@ -162,3 +162,12 @@ describe("mock AI extraction: safety and determinism", () => {
     expect(r.vitals[0]).toMatchObject({ name: "Temperature", value: 38.2, unit: "°C" });
   });
 });
+
+describe("mock AI extraction: repeated medicines", () => {
+  it("keeps the same medicine listed at two different doses", () => {
+    const text =
+      "CURRENT MEDICATION LIST\n\n1. Metformin 500 mg tablet - 1 tablet by mouth daily\n2. Metformin 1000 mg tablet - 1 tablet by mouth at night\n";
+    const r = extractFromText(text, { documentId: "d", documentType: "prescription", now: NOW });
+    expect(r.medications.map((m) => m.dose)).toEqual(["500 mg", "1000 mg"]);
+  });
+});

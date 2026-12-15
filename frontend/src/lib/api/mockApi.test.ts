@@ -1152,6 +1152,28 @@ describe("mock AI: extraction, note draft, note review", () => {
       expect((await code(api.encounters.ensure({ patientId: "pat_01" })))?.code).toBe("forbidden");
     });
 
+    it("a signed ad-hoc note does not block the next one: ensure() opens a new encounter", async () => {
+      await startNote();
+      const first = await api.encounters.ensure({ patientId: "pat_01" });
+      const n = await api.notes.create({
+        encounterId: first.id,
+        patientId: "pat_01",
+        status: "provider_edited",
+        subjective: "s",
+      });
+      await api.notes.approve(n.id);
+      const next = await api.encounters.ensure({ patientId: "pat_01" });
+      expect(next.id).not.toBe(first.id);
+    });
+
+    it("saving without changes does not touch updatedAt or the audit log", async () => {
+      const { note } = await startNote();
+      const before = auditCount();
+      const same = await api.notes.update(note.id, { plan: note.plan });
+      expect(same.updatedAt).toBe(note.updatedAt);
+      expect(auditCount()).toBe(before);
+    });
+
     it("ai_draft -> provider_edited -> approved, then read-only", async () => {
       const { note } = await startNote();
       expect(note).toMatchObject({ status: "ai_draft", aiGenerated: true });

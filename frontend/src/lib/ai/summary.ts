@@ -40,13 +40,32 @@ const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
 const sameRef = (a: SourceRef, b: SourceRef) =>
   a.documentId === b.documentId && a.snippet === b.snippet;
 
+const DOSE_RE = /\d[\d.,]*\s*(?:mg|mcg|g|IU|ml|units?)\b/i;
+const doseOf = (s?: string) =>
+  DOSE_RE.exec(s ?? "")?.[0]
+    .replace(/\s+/g, "")
+    .toLowerCase();
+
 class Bucket<T extends MergedItem> {
   items = new Map<string, T>();
-  add(key: string, make: () => T, origin: Origin, ref: SourceRef, confidence?: number) {
+  /** `detail` is compared with the first sighting: a different dose is flagged instead of dropped. */
+  add(
+    key: string,
+    make: () => T,
+    origin: Origin,
+    ref: SourceRef,
+    confidence?: number,
+    detail?: string,
+  ) {
     let it = this.items.get(key);
     if (!it) {
       it = make();
       this.items.set(key, it);
+    } else if (detail) {
+      const a = doseOf(it.detail);
+      const b = doseOf(detail);
+      const flag = `Dose differs: ${detail}`;
+      if (a && b && a !== b && !it.flags.includes(flag)) it.flags.push(flag);
     }
     if (!it.origins.includes(origin)) it.origins.push(origin);
     if (!it.sources.some((s) => sameRef(s, ref))) it.sources.push(ref);
@@ -95,6 +114,7 @@ export function buildPatientSummary(input: {
         "document",
         m.source,
         m.confidence,
+        [m.dose, m.frequency].filter(Boolean).join(" · "),
       );
     for (const a of e.allergies)
       allergies.add(
@@ -110,7 +130,7 @@ export function buildPatientSummary(input: {
     }
     for (const v of e.vitals)
       vitals.add(
-        norm(v.name),
+        norm(`${v.name}${v.value}${v.unit}`),
         () => item(v.name, `${v.value} ${v.unit}`),
         "document",
         v.source,
@@ -118,7 +138,7 @@ export function buildPatientSummary(input: {
       );
     for (const l of e.labResults)
       labs.add(
-        norm(l.name),
+        norm(`${l.name}${l.value}${l.unit ?? ""}`),
         () => ({
           ...item(l.name, `${l.value}${l.unit ? ` ${l.unit}` : ""}`),
           value: l.value,
@@ -163,6 +183,8 @@ export function buildPatientSummary(input: {
         () => item(m.name, [m.dose, m.frequency].filter(Boolean).join(" · ")),
         "intake",
         ref(`med-${i}`),
+        undefined,
+        [m.dose, m.frequency].filter(Boolean).join(" · "),
       ),
     );
     d.allergies.forEach((a, i) =>

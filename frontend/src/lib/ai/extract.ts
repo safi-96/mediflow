@@ -274,7 +274,7 @@ export function extractFromText(text: string, ctx: ExtractContext): ExtractionRe
     const seen = new Set<string>();
     return items.filter((i) => !seen.has(key(i)) && !!seen.add(key(i)));
   };
-  const medications = uniq(out.medications, (x) => x.name.toLowerCase());
+  const medications = uniq(out.medications, (x) => `${x.name}|${x.dose ?? ""}`.toLowerCase());
   const allergies = uniq(out.allergies, (x) => x.substance.toLowerCase());
   const diagnoses = uniq(out.diagnoses, (x) => (x.coding.display ?? "").toLowerCase());
   const recommendations = uniq(out.recommendations, (x) => x.text.toLowerCase());

@@ -25,6 +25,22 @@ describe("mock store", () => {
     expect(again.query((db) => db.patients[0].status)).toBe("inactive");
   });
 
+  it("marks a document that was mid-processing when the page closed as failed (not spinning forever)", () => {
+    const { storage, store } = mk();
+    store.transact((db) => {
+      db.documents.push({
+        id: "doc_x",
+        patientId: "pat_01",
+        fileName: "x.txt",
+        status: "processing",
+      } as Db["documents"][number]);
+    });
+    const again = createMockStore({ storage, seed: () => buildSeed(NOW) });
+    const d = again.query((db) => db.documents.find((x) => x.id === "doc_x"))!;
+    expect(d.status).toBe("failed");
+    expect(d.processingError).toMatch(/try again/i);
+  });
+
   it("re-seeds when the stored version is stale or corrupt", () => {
     const storage = createMemoryStorage();
     storage.setItem("mediflow.mock.db", JSON.stringify({ version: -1, patients: [] }));

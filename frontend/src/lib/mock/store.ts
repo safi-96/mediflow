@@ -84,6 +84,12 @@ export function createMockStore(opts: MockStoreOptions = {}): MockStore {
           // Collections added after a user's data was saved start empty instead of wiping their demo data.
           parsed.intakes ??= [];
           parsed.extractions ??= [];
+          // The page was closed while the (mock) AI was reading a document: don't leave it spinning forever.
+          for (const d of parsed.documents ?? [])
+            if (d.status === "processing") {
+              d.status = "failed";
+              d.processingError = "Reading was interrupted. Please try again.";
+            }
           return (db = parsed);
         }
       }

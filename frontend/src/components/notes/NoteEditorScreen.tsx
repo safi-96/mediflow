@@ -56,6 +56,7 @@ import { cn } from "@/lib/utils";
 import type { ClinicalNote, Patient, SourceRef } from "@/types";
 import { NoteStatusBadge } from "./NoteStatusBadge";
 import { NoteStepper } from "./NoteStepper";
+import { useAuditNoteView } from "./useAuditNoteView";
 
 type Field = "subjective" | "objective" | "assessment" | "plan";
 const FIELDS: Array<{ key: Field; letter: string; title: string; hint: string }> = [
@@ -168,6 +169,19 @@ function Editor({
     plan: note.plan,
   });
   const [resolved, setResolved] = useState<string[]>(note.missingResolved);
+  // When the saved note changes (after Save, Mark as reviewed, ...) start from it again. Done during
+  // render so the other bits of local state (diff toggle, open dialogs) survive a save.
+  const [seen, setSeen] = useState(note.updatedAt);
+  if (seen !== note.updatedAt) {
+    setSeen(note.updatedAt);
+    setText({
+      subjective: note.subjective,
+      objective: note.objective,
+      assessment: note.assessment,
+      plan: note.plan,
+    });
+    setResolved(note.missingResolved);
+  }
   const [showDiff, setShowDiff] = useState(false);
   const [source, setSource] = useState<SourceRef | null>(null);
   const [approveOpen, setApproveOpen] = useState(false);
@@ -555,6 +569,12 @@ export function NoteEditorScreen() {
   const startAi = useStartAiNote();
   const startBlank = useStartBlankNote();
   const [picked, setPicked] = useState<string | null>(null);
+  const versions = useMemo(
+    () => [...(notes.data ?? [])].sort((a, b) => a.version - b.version),
+    [notes.data],
+  );
+  const current = versions.find((v) => v.id === picked) ?? versions[versions.length - 1];
+  useAuditNoteView(current?.id);
 
   const back = (
     <Link
@@ -605,8 +625,6 @@ export function NoteEditorScreen() {
   }
 
   const encounter = enc.data;
-  const versions = [...(notes.data ?? [])].sort((a, b) => a.version - b.version);
-  const current = versions.find((v) => v.id === picked) ?? versions[versions.length - 1];
   const signerProvider = current?.approvedBy
     ? dir.providers.find((p) => p.userId === current.approvedBy)
     : undefined;
@@ -627,7 +645,7 @@ export function NoteEditorScreen() {
 
       {current ? (
         <Editor
-          key={`${current.id}:${current.updatedAt}`}
+          key={current.id}
           note={current}
           patient={patient.data}
           versions={versions}

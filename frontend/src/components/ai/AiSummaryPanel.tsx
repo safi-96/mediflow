@@ -158,9 +158,11 @@ export function AiSummaryPanel({ patientId }: { patientId: string }) {
   const summary = useMemo(() => {
     if (!ex.data) return null;
     const fileNames = Object.fromEntries((docs.data ?? []).map((d) => [d.id, d.fileName]));
-    const submitted = (intakes.data ?? []).filter((f) => f.status === "submitted");
-    const intake =
-      submitted.find((f) => !f.appointmentId) ?? submitted[submitted.length - 1] ?? undefined;
+    // Same pick as the note drafter: the general form, else the most recently updated one.
+    const submitted = (intakes.data ?? [])
+      .filter((f) => f.status === "submitted")
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const intake = submitted.find((f) => !f.appointmentId) ?? submitted[0];
     return buildPatientSummary({ extractions: ex.data, intake, fileNames });
   }, [ex.data, docs.data, intakes.data]);
 

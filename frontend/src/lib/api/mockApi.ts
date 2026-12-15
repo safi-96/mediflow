@@ -1178,7 +1178,9 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
                 : !e.appointmentId &&
                   e.patientId === patient.id &&
                   e.providerId === providerId &&
-                  e.status === "in_progress",
+                  e.status === "in_progress" &&
+                  // once its note is signed, the next ad-hoc note is a new encounter
+                  !db.notes.some((n) => n.encounterId === e.id && n.status === "approved"),
             );
             if (existing) return existing;
             const ts = stamp();
@@ -1345,9 +1347,10 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
               next.missingResolved = next.missingResolved.filter((x) =>
                 (next.missingInformation ?? n.missingInformation).includes(x),
               );
-            Object.assign(n, next, { updatedAt: stamp() });
+            Object.assign(n, next);
             const diff = changedFields(before, n);
             if (!diff) return n;
+            n.updatedAt = stamp();
             // Ticking a checklist item alone is not an edit of the note text.
             if (SOAP_FIELDS.some((k) => n[k] !== before[k])) n.status = "provider_edited";
             audit(db, {
@@ -1793,7 +1796,7 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
     ai: {
       async processDocument(id) {
         // Step 1: mark the document as processing, so every screen can show it.
-        await run(() =>
+        const startedBy = await run(() =>
           store.transact((db) => {
             const d = must(db.documents, id, "Document");
             if (d.deletedAt) throw new ApiError("not_found", "Document not found");
@@ -1805,6 +1808,7 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
             } else requirePermission(db, "ai.generate_draft");
             d.status = "processing";
             delete d.processingError;
+            return actor.id;
           }),
         );
         // The "thinking" time.
@@ -1816,6 +1820,12 @@ export function createMockApi(opts: MockApiOptions = {}): ApiClient {
             if (d.deletedAt)
               throw new ApiError("not_found", "Document was deleted while processing");
             const actor = requireActor(db);
+            // Someone else signed in during the "thinking" time: don't attribute the result to them.
+            if (actor.id !== startedBy)
+              throw new ApiError(
+                "conflict",
+                "The session changed while the document was processing",
+              );
             if (!d.extractedText?.trim()) {
               const message =
                 "The demo AI can only read text-based files and the sample documents. Try a TXT file or a sample.";
